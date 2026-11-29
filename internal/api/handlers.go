@@ -17,6 +17,7 @@ import (
 
 	"github.com/tktogether/subforge/internal/config"
 	"github.com/tktogether/subforge/internal/convert"
+	"github.com/tktogether/subforge/internal/render"
 	"github.com/tktogether/subforge/internal/render/registry"
 	"github.com/tktogether/subforge/internal/ruleset"
 )
@@ -76,7 +77,14 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", contentTypeFor(result.Format))
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s", filenameFor(params, result.Format)))
+	// 文件名按请求的 target 派生：混合链接族的渲染器名统一是 mixed，
+	// 直接用 result.Format 会让 target=v2rayn 的下载名变成 mixed.txt。
+	// list=1 时 result.Format 是 list，不能再被 target 覆盖成 v2ray.txt。
+	nameFormat := result.Format
+	if result.Format == "mixed" && params.Target != "" && render.IsMixedTarget(params.Target) {
+		nameFormat = strings.ToLower(strings.TrimSpace(params.Target))
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s", filenameFor(params, nameFormat)))
 	w.Header().Set("X-Convert-Format", result.Format)
 	w.Header().Set("X-Node-Count", fmt.Sprintf("%d", result.Nodes))
 	if len(result.Failures) > 0 {
@@ -478,6 +486,10 @@ func countCached(r convert.Result) int {
 
 // contentTypeFor 按目标格式给出 Content-Type。未知格式退回 octet-stream。
 func contentTypeFor(target string) string {
+	// 分享链接族（mixed / ss / ssr / trojan / v2ray / v2rayn …）都是纯文本。
+	if render.IsMixedTarget(target) {
+		return "text/plain; charset=utf-8"
+	}
 	switch strings.ToLower(target) {
 	case "", "clash", "clash.meta", "clashmeta", "mihomo", "yaml":
 		return "text/yaml; charset=utf-8"
@@ -510,6 +522,10 @@ func filenameFor(p convert.Params, format string) string {
 		return "mixed.txt"
 	case "sing-box", "singbox":
 		return "sing-box.json"
+	}
+	// 分享链接族不是 YAML，落盘名必须是 .txt。
+	if render.IsMixedTarget(format) {
+		return strings.ToLower(strings.TrimSpace(format)) + ".txt"
 	}
 	name := format
 	if name == "" {

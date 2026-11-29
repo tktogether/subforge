@@ -39,8 +39,10 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tktogether/subforge/internal/model"
 	"github.com/tktogether/subforge/internal/render"
@@ -309,6 +311,24 @@ func (r *Renderer) outbound(n model.Node) (*yaml.Node, error) {
 	}
 	raw := n.Raw
 
+	// sing-box 的 vless 出站没有 encryption 字段；Xray 的 ML-KEM 加密节点
+	// 在 sing-box 侧没有对应实现，保留下来只会得到一个连不上的节点。
+	if typ == "vless" {
+		if enc := strings.TrimSpace(rawStr(raw, "encryption")); enc != "" && !strings.EqualFold(enc, "none") {
+			return nil, fmt.Errorf("sing-box 不支持 VLESS encryption %q，已跳过节点 %s", enc, n.Name)
+		}
+	}
+	// 传输层用白名单：不认识的传输不能静默落成裸 TCP，那会产出一个能加载
+	// 但连不上的节点。xhttp 等 Xray 专有传输在 sing-box 1.14 没有实现。
+	// trojan 同样支持 ws/grpc/httpupgrade 等传输，必须一起校验。
+	if typ == "vmess" || typ == "vless" || typ == "trojan" {
+		switch network := strings.ToLower(strings.TrimSpace(rawStr(raw, "network"))); network {
+		case "", "tcp", "ws", "grpc", "http", "h2", "httpupgrade", "quic":
+		default:
+			return nil, fmt.Errorf("sing-box 不支持传输 %q，已跳过节点 %s", network, n.Name)
+		}
+	}
+
 	entries := make([]any, 0, 12)
 	add := func(k string, v any) { entries = append(entries, k, v) }
 	add("type", typ)
@@ -320,6 +340,14 @@ func (r *Renderer) outbound(n model.Node) (*yaml.Node, error) {
 	case "shadowsocks":
 		add("method", rawStr(raw, "cipher"))
 		add("password", rawStr(raw, "password"))
+		plugin, pluginOpts, ok := ssPlugin(raw)
+		if !ok {
+			return nil, fmt.Errorf("sing-box 不支持 shadowsocks 插件 %q，已跳过节点 %s", plugin, n.Name)
+		}
+		if plugin != "" {
+			add("plugin", plugin)
+			add("plugin_opts", pluginOpts)
+		}
 	case "vmess":
 		add("uuid", rawStr(raw, "uuid"))
 		add("alter_id", rawInt(raw, "alterId", 0))
@@ -335,6 +363,13 @@ func (r *Renderer) outbound(n model.Node) (*yaml.Node, error) {
 	case "hysteria2":
 		if p := rawStr(raw, "password"); p != "" {
 			add("password", p)
+		}
+		// Clash 的 ports / mport 是端口跳跃范围，sing-box 叫 server_ports。
+		// 丢弃这个字段节点仍能连主端口，但会失去机场提供的跳跃能力。
+		if ports := rawPorts(raw, "ports"); ports != "" {
+			r.addServerPorts(add, n.Name, ports)
+		} else if ports := rawPorts(raw, "mport"); ports != "" {
+			r.addServerPorts(add, n.Name, ports)
 		}
 		// hysteria2 的速度上限是可选字段，节点没写就不补。
 		r.addBandwidth(add, n.Name, raw, false)
@@ -354,6 +389,13 @@ func (r *Renderer) outbound(n model.Node) (*yaml.Node, error) {
 		}
 		// Clash 叫 congestion-controller，sing-box 叫 congestion_control。
 		add("congestion_control", rawStrOr(raw, "bbr", "congestion-controller"))
+		if mode := strings.ToLower(strings.TrimSpace(rawStr(raw, "udp-relay-mode"))); mode != "" {
+			add("udp_relay_mode", mode)
+		}
+		// Clash 的 reduce-rtt 是 0-RTT 握手开关，sing-box 叫 zero_rtt_handshake。
+		if rawBool(raw, "reduce-rtt") {
+			add("zero_rtt_handshake", true)
+		}
 	case "anytls":
 		// anytls 出站只有 password 一个凭据字段；Clash 有时把凭据写进
 		// username，回落到 username 以免丢凭据。
@@ -363,6 +405,21 @@ func (r *Renderer) outbound(n model.Node) (*yaml.Node, error) {
 		}
 		if pw != "" {
 			add("password", pw)
+		}
+		// mihomo 的 AnyTLSOption 里这两个字段是 int 秒；写成带引号的 "30"
+		// 也合法。sing-box 的 Duration 必须带单位，不能原样透传数字。
+		for _, f := range []struct{ clash, singbox string }{
+			{"idle-session-check-interval", "idle_session_check_interval"},
+			{"idle-session-timeout", "idle_session_timeout"},
+		} {
+			if v, exist := raw[f.clash]; exist {
+				if d, ok := durationValue(v); ok {
+					add(f.singbox, d)
+				} else {
+					r.warns = append(r.warns, fmt.Sprintf(
+						"节点 %s 的 %s %v 不是合法时长，已丢弃", n.Name, f.clash, v))
+				}
+			}
 		}
 	case "socks", "http":
 		if u := rawStr(raw, "username"); u != "" {
@@ -385,6 +442,23 @@ func (r *Renderer) outbound(n model.Node) (*yaml.Node, error) {
 		return nil, fmt.Errorf("构出站 %s: %w", n.Name, err)
 	}
 	return &node, nil
+}
+
+// utlsFingerprints 是 sing-box OutboundUTLSOptions.fingerprint 的合法枚举，
+// 与 tools/singbox-schema.json 的 enum 保持同步。写其它值，sing-box 会在
+// initialize outbound 阶段直接 Fatal（unknown uTLS fingerprint），整份配置不可用。
+var utlsFingerprints = map[string]bool{
+	"chrome": true, "firefox": true, "edge": true, "safari": true,
+	"360": true, "qq": true, "ios": true, "android": true,
+	"random": true, "randomized": true,
+	"chrome_psk": true, "chrome_psk_shuffle": true,
+	"chrome_padding_psk_shuffle": true, "chrome_pq": true, "chrome_pq_psk": true,
+}
+
+// normalizeUTLSFingerprint 归一化并校验 uTLS 指纹名；不合法时 ok=false。
+func normalizeUTLSFingerprint(fp string) (string, bool) {
+	fp = strings.ToLower(strings.TrimSpace(fp))
+	return fp, utlsFingerprints[fp]
 }
 
 // tlsNode 组装 tls 子对象，无内容时返回 nil。
@@ -412,16 +486,36 @@ func (r *Renderer) tlsNode(tag string, raw map[string]any, typ string, isHTTPS b
 	if sni != "" {
 		add("server_name", sni)
 	}
-	if rawBool(raw, "skip-cert-verify") || rawBool(raw, "skip-cert-verify-fallback") {
+	insecure := rawBool(raw, "skip-cert-verify") || rawBool(raw, "skip-cert-verify-fallback")
+	if insecure {
 		add("insecure", true)
 	}
-	if fp := rawStr(raw, "client-fingerprint"); fp != "" {
-		u, err := render.MappingNode("enabled", true, "fingerprint", fp)
-		if err == nil {
-			add("utls", &u)
+	// client-fingerprint 才是 uTLS 指纹；fingerprint 在 Clash 里是证书
+	// SHA-256 指纹，sing-box 没有等价字段。旧实现把 fingerprint 回落到
+	// utls.fingerprint，hash 值会让 sing-box 拒绝整份配置。少数上游把
+	// uTLS 名误写进 fingerprint，只有取值合法时才兼容。
+	clientFP := rawStr(raw, "client-fingerprint")
+	if clientFP != "" {
+		if name, ok := normalizeUTLSFingerprint(clientFP); ok {
+			u, err := render.MappingNode("enabled", true, "fingerprint", name)
+			if err == nil {
+				add("utls", &u)
+			}
+		} else {
+			r.warns = append(r.warns, fmt.Sprintf(
+				"节点 %s 的 client-fingerprint %q 不是 sing-box 支持的 uTLS 指纹，已丢弃", tag, clientFP))
 		}
-	} else if fp := rawStr(raw, "fingerprint"); fp != "" {
-		u, err := render.MappingNode("enabled", true, "fingerprint", fp)
+	}
+	certFP := rawStr(raw, "fingerprint")
+	certName, certIsUTLS := normalizeUTLSFingerprint(certFP)
+	if certFP != "" && !certIsUTLS && !insecure {
+		// 证书 pin 与 client-fingerprint 同时存在时也要告警：两者是不同语义，
+		// 不能因为 client-fingerprint 可用就把证书 pin 静默丢掉。
+		r.warns = append(r.warns, fmt.Sprintf(
+			"节点 %s 的证书指纹 %q 在 sing-box 无对应字段，已丢弃", tag, certFP))
+	}
+	if clientFP == "" && certIsUTLS {
+		u, err := render.MappingNode("enabled", true, "fingerprint", certName)
 		if err == nil {
 			add("utls", &u)
 		}
@@ -457,12 +551,20 @@ func (r *Renderer) tlsNode(tag string, raw map[string]any, typ string, isHTTPS b
 	return &node
 }
 
-// transportNode 把 Clash 的 network / ws-opts / grpc-opts / h2-opts 映射到
-// sing-box 的 transport 子对象。tcp 不带 path 与 header，不产出子对象。
+// transportNode 把 Clash 的 network / *-opts 映射到 sing-box 的 transport 子对象。
+// tcp 不带额外字段，不产出子对象；不支持的传输由 outbound 的白名单提前拦下。
 func (r *Renderer) transportNode(raw map[string]any) (*yaml.Node, bool) {
-	switch strings.ToLower(rawStr(raw, "network")) {
+	switch strings.ToLower(strings.TrimSpace(rawStr(raw, "network"))) {
 	case "ws":
 		opts, _ := raw["ws-opts"].(map[string]any)
+		// mihomo 把 httpupgrade 分享链接也表达成 network=ws +
+		// ws-opts.v2ray-http-upgrade=true；不能当普通 ws 输出。
+		if rawBool(opts, "v2ray-http-upgrade") {
+			if node := httpUpgradeNode(opts); node != nil {
+				return node, true
+			}
+			return nil, false
+		}
 		node, err := render.MappingNode("type", "ws", "path", rawStrOr(opts, "", "path"))
 		if err != nil {
 			return nil, false
@@ -489,25 +591,288 @@ func (r *Renderer) transportNode(raw map[string]any) (*yaml.Node, bool) {
 			)
 		}
 		return &node, true
-	case "h2", "httpupgrade":
+	case "http":
+		opts, _ := raw["http-opts"].(map[string]any)
+		node := httpTransportNode(opts, true)
+		return node, node != nil
+	case "h2":
+		// sing-box 的 http transport 同时覆盖 HTTP/1.1 与 HTTP/2；Clash 的 h2
+		// 不是 httpupgrade，旧映射会把节点打成另一个传输协议。
 		opts, _ := raw["h2-opts"].(map[string]any)
-		node, err := render.MappingNode("type", "httpupgrade", "path", rawStrOr(opts, "", "path"))
+		node := httpTransportNode(opts, false)
+		return node, node != nil
+	case "httpupgrade":
+		// mihomo 解析 httpupgrade 链接后落成 network=httpupgrade + ws-opts
+		// （path / headers.Host），不是 httpupgrade-opts；优先按真实形态取。
+		opts, _ := raw["ws-opts"].(map[string]any)
+		if opts == nil {
+			opts, _ = raw["httpupgrade-opts"].(map[string]any)
+		}
+		if opts == nil {
+			opts, _ = raw["http-upgrade-opts"].(map[string]any)
+		}
+		if opts == nil {
+			opts, _ = raw["h2-opts"].(map[string]any)
+		}
+		if node := httpUpgradeNode(opts); node != nil {
+			return node, true
+		}
+		return nil, false
+	case "quic":
+		node, err := render.MappingNode("type", "quic")
 		if err != nil {
 			return nil, false
-		}
-		host := rawStrOr(opts, "", "host")
-		if host == "" {
-			host = rawStr(raw, "h2Host")
-		}
-		if host != "" {
-			node.Content = append(node.Content,
-				&yaml.Node{Kind: yaml.ScalarNode, Value: "host"},
-				&yaml.Node{Kind: yaml.ScalarNode, Value: host},
-			)
 		}
 		return &node, true
 	}
 	return nil, false
+}
+
+// httpTransportNode 组装 sing-box 的 http transport。Clash 的 http-opts 与
+// h2-opts 字段形态不同：path 可能是数组也可能是字符串，Host 在 headers 里
+// 或者是平铺的 host 字段，统一收敛成 sing-box 的 path / host / method / headers。
+func httpTransportNode(opts map[string]any, withMethod bool) *yaml.Node {
+	entries := []any{"type", "http"}
+	if path := firstString(opts["path"]); path != "" {
+		entries = append(entries, "path", path)
+	}
+	headers, _ := opts["headers"].(map[string]any)
+	hosts := rawStrList(opts, "host")
+	if len(hosts) == 0 {
+		hosts = rawStrList(headers, "Host")
+	}
+	if len(hosts) == 0 {
+		hosts = rawStrList(headers, "host")
+	}
+	if len(hosts) > 0 {
+		entries = append(entries, "host", strictStringSequence(hosts))
+	}
+	if withMethod {
+		if m := rawStr(opts, "method"); m != "" {
+			entries = append(entries, "method", m)
+		}
+	}
+	if h := httpHeadersNode(headers); h != nil {
+		entries = append(entries, "headers", h)
+	}
+	node, err := render.MappingNode(entries...)
+	if err != nil {
+		return nil
+	}
+	return &node
+}
+
+// httpHeadersNode 输出除 Host 外的请求头。Host 已提升为 transport.host，
+// 再放进 headers 会重复。键排序保证产物确定。
+func httpHeadersNode(headers map[string]any) *yaml.Node {
+	if len(headers) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(headers))
+	for k := range headers {
+		if strings.EqualFold(k, "host") {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	entries := make([]any, 0, len(keys)*2)
+	for _, k := range keys {
+		if v := firstString(headers[k]); v != "" {
+			entries = append(entries, k, v)
+		}
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	node, err := render.MappingNode(entries...)
+	if err != nil {
+		return nil
+	}
+	return &node
+}
+
+// httpUpgradeNode 组装 httpupgrade transport。mihomo 的真实形态是
+// network=httpupgrade + ws-opts（path / headers.Host），也兼容
+// httpupgrade-opts 与 h2-opts 的旧字段形态。
+func httpUpgradeNode(opts map[string]any) *yaml.Node {
+	entries := []any{"type", "httpupgrade"}
+	if path := firstString(opts["path"]); path != "" {
+		entries = append(entries, "path", path)
+	}
+	headers, _ := opts["headers"].(map[string]any)
+	host := firstString(opts["host"])
+	if host == "" {
+		host = firstString(headers["Host"])
+	}
+	if host == "" {
+		host = firstString(headers["host"])
+	}
+	if host != "" {
+		entries = append(entries, "host", host)
+	}
+	if h := httpHeadersNode(headers); h != nil {
+		entries = append(entries, "headers", h)
+	}
+	node, err := render.MappingNode(entries...)
+	if err != nil {
+		return nil
+	}
+	return &node
+}
+
+// firstString 取字符串或字符串列表的首项；其它类型返回空串。
+func firstString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []string:
+		if len(x) > 0 {
+			return x[0]
+		}
+	case []any:
+		if len(x) > 0 {
+			if s, ok := x[0].(string); ok {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// ssPlugin 把 Clash 的 shadowsocks plugin / plugin-opts 归一成 sing-box 的
+// SIP003 插件名与参数。supported=false 表示 sing-box 没有该插件实现
+// （如 shadow-tls），调用方应跳过节点而不是产出裸 ss 出站。
+func ssPlugin(raw map[string]any) (name, opts string, supported bool) {
+	plugin := strings.ToLower(strings.TrimSpace(rawStr(raw, "plugin")))
+	if plugin == "" {
+		return "", "", true
+	}
+	o, _ := raw["plugin-opts"].(map[string]any)
+	switch plugin {
+	case "obfs":
+		return "obfs-local", "obfs=" + rawStr(o, "mode") + ";obfs-host=" + rawStr(o, "host"), true
+	case "v2ray-plugin":
+		parts := make([]string, 0, 5)
+		if v := rawStr(o, "mode"); v != "" {
+			parts = append(parts, "mode="+v)
+		}
+		if v := rawStr(o, "host"); v != "" {
+			parts = append(parts, "host="+v)
+		}
+		if v := rawStr(o, "path"); v != "" {
+			parts = append(parts, "path="+v)
+		}
+		if rawBool(o, "tls") {
+			parts = append(parts, "tls")
+		}
+		if rawBool(o, "mux") {
+			parts = append(parts, "mux=8")
+		}
+		return "v2ray-plugin", strings.Join(parts, ";"), true
+	default:
+		return plugin, "", false
+	}
+}
+
+// serverPorts 把 Clash 的端口范围写法转成 sing-box 的 server_ports 条目。
+// Clash 用 "35000-39000"，sing-box 用 "35000:39000"；单个端口原样保留。
+func serverPorts(s string) ([]string, bool) {
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if a, b, ok := strings.Cut(part, "-"); ok {
+			start, err1 := strconv.Atoi(strings.TrimSpace(a))
+			end, err2 := strconv.Atoi(strings.TrimSpace(b))
+			if err1 != nil || err2 != nil || start <= 0 || end < start || end > 65535 {
+				return nil, false
+			}
+			out = append(out, fmt.Sprintf("%d:%d", start, end))
+			continue
+		}
+		port, err := strconv.Atoi(part)
+		if err != nil || port <= 0 || port > 65535 {
+			return nil, false
+		}
+		// sing-box 的 server_ports 每项都必须是 start:end；单端口写成 N:N。
+		out = append(out, fmt.Sprintf("%d:%d", port, port))
+	}
+	return out, len(out) > 0
+}
+
+// rawPorts 取端口范围字段。Clash 的 ports 可能是字符串，也可能是数字；
+// 纯数字也要能读出，否则会被静默丢弃。
+func rawPorts(raw map[string]any, key string) string {
+	switch v := raw[key].(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case float64:
+		if v == float64(int(v)) {
+			return strconv.Itoa(int(v))
+		}
+	}
+	return ""
+}
+
+// durationValue 把 Clash 的 int 秒或字符串时长转成 sing-box 的 Duration。
+// mihomo 的 AnyTLSOption 用 int 秒；sing-box 则要求带单位（duration 字符串），
+// 原样透传纯数字会被判 "missing unit in duration"。
+func durationValue(v any) (string, bool) {
+	switch x := v.(type) {
+	case int:
+		if x > 0 {
+			return fmt.Sprintf("%ds", x), true
+		}
+	case int64:
+		if x > 0 {
+			return fmt.Sprintf("%ds", x), true
+		}
+	case float64:
+		if x > 0 && x == float64(int(x)) {
+			return fmt.Sprintf("%ds", int(x)), true
+		}
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return "", false
+		}
+		if n, err := strconv.Atoi(s); err == nil && n > 0 {
+			return fmt.Sprintf("%ds", n), true
+		}
+		if d, err := time.ParseDuration(s); err == nil && d > 0 {
+			return s, true
+		}
+	}
+	return "", false
+}
+
+// addServerPorts 写 hysteria2 的端口跳跃范围；解析失败只告警，不影响其它字段。
+func (r *Renderer) addServerPorts(add func(string, any), tag, ports string) {
+	list, ok := serverPorts(ports)
+	if !ok {
+		r.warns = append(r.warns, fmt.Sprintf("节点 %s 的端口范围 %q 无法解析，已丢弃", tag, ports))
+		return
+	}
+	add("server_ports", strictStringSequence(list))
+}
+
+// strictStringSequence 构造强制标成字符串的序列。render.StringSequence 不带
+// Tag，yaml 编码器会把 "40000" 这类纯数字字符串推断成数字，sing-box 的
+// server_ports 要求 []string，收到数字会直接判解码失败。
+func strictStringSequence(items []string) yaml.Node {
+	children := make([]*yaml.Node, 0, len(items))
+	for _, s := range items {
+		children = append(children, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s})
+	}
+	return render.SequenceNode(children...)
 }
 
 // groupsResult 是组映射结果：已构建的出站节点与已定义的组。

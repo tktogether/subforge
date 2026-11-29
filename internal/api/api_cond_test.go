@@ -42,6 +42,9 @@ func TestCondContentTypeFor(t *testing.T) {
 		{"clash", "text/yaml; charset=utf-8"},
 		{"list", "text/plain; charset=utf-8"},
 		{"v2ray", "text/plain; charset=utf-8"},
+		{"v2rayn", "text/plain; charset=utf-8"},
+		{"ss", "text/plain; charset=utf-8"},
+		{"trojan", "text/plain; charset=utf-8"},
 		{"sing-box", "application/json; charset=utf-8"},
 		{"foo", "application/octet-stream"},
 	} {
@@ -62,6 +65,15 @@ func TestCondFilenameFor(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 	if got := filenameFor(convert.Params{}, "mixed"); got != "mixed.txt" {
+		t.Fatalf("got %q", got)
+	}
+	if got := filenameFor(convert.Params{}, "v2ray"); got != "v2ray.txt" {
+		t.Fatalf("got %q", got)
+	}
+	if got := filenameFor(convert.Params{}, "v2rayn"); got != "v2rayn.txt" {
+		t.Fatalf("got %q", got)
+	}
+	if got := filenameFor(convert.Params{}, "ss"); got != "ss.txt" {
 		t.Fatalf("got %q", got)
 	}
 	if got := filenameFor(convert.Params{}, "sing-box"); got != "sing-box.json" {

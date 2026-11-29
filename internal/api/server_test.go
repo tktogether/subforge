@@ -329,6 +329,25 @@ func TestConvert_TargetList(t *testing.T) {
 	}
 }
 
+// TestConvert_ListWithLinkTarget list=1 对链接族 target 不改变产物形态：
+// resolveTarget 对已识别的 link target 返回 mixed，文件名随实际格式为
+// <target>.txt。只有配置形态 target（如 clash.meta）才会被 list=1 覆盖成
+// list.txt，见 TestConvert_ListModeOverridesTarget。
+func TestConvert_ListWithLinkTarget(t *testing.T) {
+	sub := fixtureURL(t)
+	ts := newTestServer(t, nil)
+	status, hdr, body := doGet(t, ts.URL+"/sub?url="+url.QueryEscape(sub)+"&target=v2ray&list=1", "", "")
+	if status != http.StatusOK {
+		t.Fatalf("状态 = %d，body=%s", status, body)
+	}
+	if got := hdr.Get("X-Convert-Format"); got != "mixed" {
+		t.Errorf("X-Convert-Format = %q，应为 mixed", got)
+	}
+	if got := hdr.Get("Content-Disposition"); !strings.Contains(got, "filename=v2ray.txt") {
+		t.Errorf("Content-Disposition = %q，应给出 v2ray.txt", got)
+	}
+}
+
 // TestConvert_LinkTargets subconverter 的 mixed / ss / ssd / ssr / trojan / v2ray 都是
 // base64 包裹的分享链接清单，有的还要按协议收窄。收窄取值来自 subconverter 实机输出，
 // 断言节点数与解包后的行数一致，防止收窄逻辑悄悄漂移。
@@ -337,13 +356,15 @@ func TestConvert_LinkTargets(t *testing.T) {
 	cases := []struct {
 		target string
 		want   int
+		file   string
 	}{
-		{"mixed", 12},
-		{"v2ray", 1},
-		{"ss", 2},
-		{"ssd", 2},
-		{"ssr", 1},
-		{"trojan", 1},
+		{"mixed", 12, "mixed.txt"},
+		{"v2ray", 1, "v2ray.txt"},
+		{"v2rayn", 12, "v2rayn.txt"},
+		{"ss", 2, "ss.txt"},
+		{"ssd", 2, "ssd.txt"},
+		{"ssr", 1, "ssr.txt"},
+		{"trojan", 1, "trojan.txt"},
 	}
 	for _, c := range cases {
 		ts := newTestServer(t, nil)
@@ -351,6 +372,9 @@ func TestConvert_LinkTargets(t *testing.T) {
 		if status != http.StatusOK {
 			t.Errorf("%s: 状态 %d，body=%s", c.target, status, body)
 			continue
+		}
+		if got := hdr.Get("Content-Disposition"); !strings.Contains(got, "filename="+c.file) {
+			t.Errorf("%s: Content-Disposition = %q，期望含 filename=%s", c.target, got, c.file)
 		}
 		if got := hdr.Get("X-Convert-Format"); got != "mixed" {
 			t.Errorf("%s: X-Convert-Format = %q，应为 mixed", c.target, got)
@@ -1076,8 +1100,13 @@ func TestGuessTarget(t *testing.T) {
 		"Quantumult X 2.2": "quantumult",
 		"Shadowrocket 2.2": "quantumult",
 		"sing-box 1.11":    "sing-box",
-		"v2rayN 6.48":      "v2ray",
-		"hiddify 2.0":      "v2ray",
+		"v2rayN 6.48":      "v2rayn",
+		"SagerNet 1.0":     "v2rayn",
+		"Nekoray 6.1":      "v2rayn",
+		"hiddify 2.0":      "v2rayn",
+		// NekoBox 的真实 UA 声明 "Prefer ClashMeta Format"，会命中通用 Clash
+		// 规则落到 clash.meta；需要 v2rayn 时必须显式传 target。
+		"NekoBox/Android/1.2.7 (Prefer ClashMeta Format)": "clash.meta",
 		"Mihomo Party 1.6": "mihomo-party",
 	}
 	for ua, want := range cases {

@@ -150,7 +150,7 @@ func TestLinkTargets_NarrowingSemantics(t *testing.T) {
 		}
 	}
 	// 不收窄的 target
-	for _, name := range []string{"list", "mixed"} {
+	for _, name := range []string{"list", "mixed", "v2rayn"} {
 		lt, ok := render.NormalizeTarget(name)
 		if !ok {
 			t.Errorf("target %q 不在表里", name)
@@ -182,8 +182,8 @@ func TestNormalizeTarget_Behavior(t *testing.T) {
 	if _, ok := render.NormalizeTarget(""); ok {
 		t.Errorf("空 target 不在 LinkTargets 里")
 	}
-	if !render.IsMixedTarget("ss") || !render.IsMixedTarget("mixed") {
-		t.Errorf("IsMixedTarget 应对 ss/mixed 返回 true")
+	if !render.IsMixedTarget("ss") || !render.IsMixedTarget("mixed") || !render.IsMixedTarget("v2rayn") {
+		t.Errorf("IsMixedTarget 应对 ss/mixed/v2rayn 返回 true")
 	}
 	if render.IsMixedTarget("list") || render.IsMixedTarget("v2ray") == false {
 		// v2ray is mixed (Renderer mixed)

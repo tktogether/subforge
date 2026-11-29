@@ -70,7 +70,7 @@ func TestLinkTargets_NarrowingIsPreserved(t *testing.T) {
 	}
 
 	// 不收窄的 target
-	for _, name := range []string{"list", "mixed"} {
+	for _, name := range []string{"list", "mixed", "v2rayn"} {
 		lt, ok := render.NormalizeTarget(name)
 		if !ok {
 			t.Errorf("target %q 不在表里", name)

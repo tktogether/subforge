@@ -15,6 +15,9 @@ type LinkTarget struct {
 // 就必然出现"HTTP 能转、CLI 报不支持格式"的分裂。
 // 取值来自 subconverter v0.9.0 实机输出（见 docs/compatibility.md）：
 // ss / ssd 同时含 ss 与 ssr 节点，v2ray 只含 vmess。
+// v2rayn 是 SubForge 额外提供的现代 v2rayN 订阅形态：不收窄协议，全部能序列化
+// 的分享链接都输出。subconverter 的 v2ray 只含 vmess 是历史语义，现代 v2rayN
+// 支持 ss / vless / trojan / hysteria2 / tuic 等，按旧语义会丢九成节点。
 var LinkTargets = map[string]LinkTarget{
 	"list":         {Renderer: "list"},
 	"sub":          {Renderer: "list"},
@@ -27,6 +30,7 @@ var LinkTargets = map[string]LinkTarget{
 	"shadowsocksr": {Renderer: "mixed", Types: []string{"ssr"}},
 	"trojan":       {Renderer: "mixed", Types: []string{"trojan"}},
 	"v2ray":        {Renderer: "mixed", Types: []string{"vmess"}},
+	"v2rayn":       {Renderer: "mixed"},
 }
 
 // NormalizeTarget 归一化 target 名；不在表里时 ok=false，调用方按未支持的格式处理。

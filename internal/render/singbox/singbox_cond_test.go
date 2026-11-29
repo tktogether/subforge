@@ -170,6 +170,93 @@ func TestCondTLSClientFingerprint(t *testing.T) {
 	}
 }
 
+// outboundTLS 按 tag 取出出站的 tls 子对象，供指纹断言复用。
+func outboundTLS(t *testing.T, body []byte, tag string) map[string]any {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range doc["outbounds"].([]any) {
+		m := o.(map[string]any)
+		if m["tag"] != tag {
+			continue
+		}
+		tls, _ := m["tls"].(map[string]any)
+		return tls
+	}
+	t.Fatalf("未找到出站 %q", tag)
+	return nil
+}
+
+// TestCondTLSCertFingerprintNotUTLS 回归：Clash 的 fingerprint 是证书 SHA-256
+// 指纹，不是 uTLS 指纹名。旧实现把它回落写进 tls.utls.fingerprint，sing-box
+// 1.14 在 initialize outbound 阶段直接 Fatal（unknown uTLS fingerprint），
+// 整份配置不可加载，NekoBox 等 sing-box 客户端会报解析失败。
+func TestCondTLSCertFingerprintNotUTLS(t *testing.T) {
+	const certFP = "bc53205c6e9d025262e60890d9f342480444ca5b753eb1009e15cfc7ee211399"
+	n := node(t, "hysteria2", map[string]any{
+		"password": "p", "sni": "s.example.com",
+		"fingerprint": certFP, "skip-cert-verify": true,
+	})
+	body, _ := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	tls := outboundTLS(t, body, "n-hysteria2")
+	if u, has := tls["utls"]; has {
+		t.Fatalf("证书指纹被当成 uTLS 指纹输出: %v", u)
+	}
+	if tls["insecure"] != true {
+		t.Errorf("tls.insecure = %v，期望 true", tls["insecure"])
+	}
+}
+
+// TestCondTLSInvalidClientFingerprintDropped 非法 uTLS 名同样会让 sing-box
+// 拒绝整份配置，必须丢弃并告警，不能原样输出。
+func TestCondTLSInvalidClientFingerprintDropped(t *testing.T) {
+	n := node(t, "vless", map[string]any{
+		"uuid": "u", "tls": true, "servername": "s.example.com",
+		"client-fingerprint": "Chrome-Plus",
+	})
+	body, r := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	tls := outboundTLS(t, body, "n-vless")
+	if u, has := tls["utls"]; has {
+		t.Fatalf("非法 client-fingerprint 被原样输出: %v", u)
+	}
+	if len(r.Warnings()) == 0 {
+		t.Error("丢弃非法 client-fingerprint 时应告警")
+	}
+}
+
+// TestCondTLSFingerprintValidNameKept 少数上游把 uTLS 名误写在 fingerprint
+// 上；取值合法时保留兼容，语义与 client-fingerprint 一致。
+func TestCondTLSFingerprintValidNameKept(t *testing.T) {
+	n := node(t, "vless", map[string]any{
+		"uuid": "u", "tls": true, "servername": "s.example.com",
+		"fingerprint": "chrome",
+	})
+	body, _ := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	tls := outboundTLS(t, body, "n-vless")
+	u, ok := tls["utls"].(map[string]any)
+	if !ok {
+		t.Fatalf("tls.utls = %v，期望保留合法指纹名", tls["utls"])
+	}
+	if u["fingerprint"] != "chrome" || u["enabled"] != true {
+		t.Errorf("tls.utls = %v，期望 {enabled:true, fingerprint:chrome}", u)
+	}
+}
+
+// TestCondTLSCertFingerprintWarnsWhenPinned 未跳过证书校验时，证书指纹是
+// 唯一的信任锚；sing-box 没有等价字段，丢弃必须告警。
+func TestCondTLSCertFingerprintWarnsWhenPinned(t *testing.T) {
+	const certFP = "bc53205c6e9d025262e60890d9f342480444ca5b753eb1009e15cfc7ee211399"
+	n := node(t, "trojan", map[string]any{
+		"password": "p", "sni": "s.example.com", "fingerprint": certFP,
+	})
+	_, r := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	if len(r.Warnings()) == 0 {
+		t.Error("丢弃未跳过校验的证书指纹时应告警")
+	}
+}
+
 func TestCondTLSRealityBadKey(t *testing.T) {
 	n := node(t, "vless", map[string]any{
 		"uuid": "u", "tls": true, "servername": "s.example.com",

@@ -146,7 +146,7 @@ include 也一律拒绝，避免远程内容借模板读取本机文件。
 
 | 字段 | 取值 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `target` | 目标格式名，如 `clash.meta`、`sing-box`、`surge` | `clash.meta` | 未给 `-format` 或 `target` 参数时的默认格式；可用写法共 36 个，另有 `sub`、`subscription` 两个等价写法 |
+| `target` | 目标格式名，如 `clash.meta`、`sing-box`、`surge` | `clash.meta` | 未给 `-format` 或 `target` 参数时的默认格式；可用写法共 37 个，另有 `sub`、`subscription` 两个等价写法 |
 | `list` | `1` / `true` / `yes` / `on` | — | 等价于 `target=list`，输出分享链接清单 |
 | `include` | 节点名正则，多条用 `;` 分隔 | — | 白名单，与 `exclude` 同为"与"关系 |
 | `exclude` | 节点名正则，多条用 `;` 分隔 | — | 黑名单 |

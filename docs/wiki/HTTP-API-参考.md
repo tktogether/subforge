@@ -173,7 +173,7 @@ curl -H "X-Token: <YOUR_TOKEN>" "http://127.0.0.1:25500/api/stats"
 | `Content-Type` | 按格式决定 | Clash 系为 `text/yaml`，清单系为 `text/plain`，sing-box 为 `application/json` |
 | `Content-Disposition` | `attachment; filename=...` | 下载文件名 |
 | `X-Convert-Format` | 规范渲染器名 | 例如用 `clash` 请求时返回 `clash.meta` |
-| `X-Node-Count` | 整数 | 产物中的节点数 |
+| `X-Node-Count` | 整数 | 管线后、渲染前的节点数；渲染阶段因协议/传输不支持被跳过的节点不计入产物，数量见 `X-Convert-Skipped` |
 | `X-Convert-Warning` | 整数 | 拉取失败的来源数量，仅在有失败时出现 |
 | `X-Convert-Skipped` | 整数 | 被跳过的条目数量，仅在有跳过时出现 |
 | `X-Convert-Cache` | 整数 | 命中的上游缓存数量，仅在有缓存时出现 |
@@ -391,7 +391,7 @@ curl -X POST "http://127.0.0.1:25500/api/convert" \
 
 Rule-Bot 建议队列未启用时，确认与拒绝接口返回 501 `Rule-Bot 建议队列未启用`（`internal/api/suggestions.go:20-114`）。`/api/logs` 的 `since` 为上一批最后一条的 `id`，用于增量拉取（`internal/api/web.go:130-137`）。
 
-`/api/targets` 返回 `registry.Available()` 的结果（`internal/api/web.go:109-111`），共 36 项：`clash.meta`、`surge`、`quan`、`quanx`、`loon`、`surfboard`、`mellow`、`list`、`mixed`、`ss`、`ssd`、`shadowsocks`、`ssr`、`shadowsocksr`、`trojan`、`v2ray`、`sing-box`、`singbox`、`ss-sub`、`ss-sub-json`、`ss-sub-b64`、`ssjson`、`quantumult`、`quantumultx`、`surge2`、`surge3`、`surge4`、`suri`、`clash-json`、`clashmeta-json`、`mellow-ios`、`sssub`，以及 `clash`、`clash.meta`、`clashmeta`、`mihomo` 四个名字各加一个 `.json` 后缀构成的别名（`internal/render/registry/registry.go:106-150`）。
+`/api/targets` 返回 `registry.Available()` 的结果（`internal/api/web.go:109-111`），共 37 项：`clash.meta`、`surge`、`quan`、`quanx`、`loon`、`surfboard`、`mellow`、`list`、`mixed`、`ss`、`ssd`、`shadowsocks`、`ssr`、`shadowsocksr`、`trojan`、`v2ray`、`v2rayn`、`sing-box`、`singbox`、`ss-sub`、`ss-sub-json`、`ss-sub-b64`、`ssjson`、`quantumult`、`quantumultx`、`surge2`、`surge3`、`surge4`、`suri`、`clash-json`、`clashmeta-json`、`mellow-ios`、`sssub`，以及 `clash`、`clash.meta`、`clashmeta`、`mihomo` 四个名字各加一个 `.json` 后缀构成的别名（`internal/render/registry/registry.go:106-150`）。
 
 除清单之外，解析器还接受若干未列入清单的写法：Clash YAML 别名 `clash`、`clashmeta`、`mihomo`、`yaml`、`clashr`，以及 `sub`、`subscription`（`internal/render/registry/registry.go:31-43`、`:117-120`）。这些写法都能正常转换，但不会出现在 `/api/targets` 的响应里。
 

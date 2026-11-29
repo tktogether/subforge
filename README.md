@@ -194,6 +194,7 @@ http://127.0.0.1:25500/sub?target=clash.meta&token=<YOUR_TOKEN>&url=<订阅地�
 | Loon / Surfboard / Mellow | `loon`、`surfboard`、`mellow` | 行式配置 |
 | 分享链接列表 | `list` | 文本列表，别名 `sub`、`subscription` |
 | 混合订阅 | `mixed` | 整体 Base64 包裹的订阅文本；`ss`、`ssr`、`trojan`、`v2ray` 等写法在此基础上按协议过滤 |
+| v2rayN 订阅 | `v2rayn` | 整体 Base64 包裹、不收窄协议，供现代 v2rayN / NekoBox / Nekoray / Hiddify 使用 |
 
 完整的目标格式与别名清单见 [渲染器与输出格式](docs/wiki/渲染器与输出格式.md)。
 

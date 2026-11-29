@@ -101,7 +101,7 @@ Go 的正则引擎是 RE2，为保证线性时间复杂度不做回溯，因此�
 | # | target | 状态 |
 |---|---|---|
 | — | `clash.meta` | 已落地，经 `mihomo -t` 实机校验 |
-| — | `list` / `mixed` / `ss` / `ssd` / `ssr` / `trojan` / `v2ray` | 已落地（差异见 S4 / S5） |
+| — | `list` / `mixed` / `ss` / `ssd` / `ssr` / `trojan` / `v2ray` / `v2rayn` | 已落地（差异见 S4 / S5） |
 | — | `surge` / `surge2` / `surge3` / `surge4` / `suri` | 已落地（差异见下节 C1~C5） |
 | — | `quan` / `quantumult` | 已落地 |
 | — | `quanx` / `quantumultx` | 已落地 |
@@ -240,6 +240,20 @@ hysteria / hysteria2 / tuic / anytls / socks5 / http 全部可导出。
 | g | 主机名形式的 DNS 服务器必须声明 `domain_resolver`；缺 `route.default_domain_resolver` 在 1.12 弃用、**1.14 直接判配置非法** | `missing route.default_domain_resolver or domain_resolver` | 默认配置给主机名服务器补 `domain_resolver`，并输出 `route.default_domain_resolver`；引用了不存在的 DNS tag 会告警 |
 | h | `dns` 段只允许 `cache_capacity`/`client_subnet`/`disable_cache`/`disable_expire`/`final`/`optimistic`/`reverse_mapping`/`rules`/`servers`/`strategy`/`timeout`；`default`/`resolver`/`proxy`/`block`/`fakeip`/`independent_cache` 全被移除。fakeip 移入 `dns.servers[]` 的 `{type:"fakeip", inet4_range}` | — | 兜底解析器落成一条匹配 `domain:["*"]` 的规则；fakeip 作为 4 台 DNS 服务器之一 |
 | i | `geoip` / `geosite` 匹配被整体移除，`ip_cidr6` 并入 `ip_cidr`（v4/v6 通用）；`shadowsocksr`、`fallback` 出站、`dns` 出站、`udp` 字段全被移除；tuic 的 `congestion-controller` 改名 `congestion_control`；`tls.utls` 是 `{enabled, fingerprint}` 对象而非字符串，`alpn` 与 `reality` 移入 `tls` 子对象；`OutboundRealityOptions` 只剩 `{enabled, public_key, short_id}`（`spider_x` 被移除）；`mixed` inbound 用 `listen`/`listen_port`，`tun` 用 `address`（`inet4_address`/`stack`/`sniff` 移除） | — | 逐项按 1.14 形态输出。geoip/geosite 规则无法产出（需第三方规则集，按 R3 不打包），命中的规则丢弃并告警，不是静默 |
+| j | Clash 的 `fingerprint` 是证书 SHA-256 指纹，`client-fingerprint` 才是 uTLS 指纹名；sing-box 的 `utls.fingerprint` 只接受固定枚举（`chrome` / `firefox` / `ios` …） | 把证书指纹透传进 `utls.fingerprint` → `initialize outbound[N]: unknown uTLS fingerprint: <hash>`，整份配置无法加载（NekoBox 等 sing-box 客户端报解析失败） | `client-fingerprint` 与取值恰为合法 uTLS 名的 `fingerprint` 才写进 `utls`；证书指纹在 sing-box 无等价字段，丢弃，未跳过校验时逐节点告警 |
+
+#### 链路保真映射（按节点实际能力补齐，不改变 target 语义）
+
+| 项 | Clash 源字段 | sing-box 落点 | 处置 |
+|---|---|---|---|
+| 端口跳跃 | hysteria2 `ports` / `mport` | `server_ports` | `35000-39000` → `35000:39000`；单端口写 `N:N`；字符串与数字两种输入都读；纯数字条目强制标成字符串，避免 YAML 编码器把 `40000` 编成数字被内核判类型错误 |
+| HTTP 传输 | vmess / vless / trojan `network: http`、`network: h2` | `transport.type=http` + `path` / `host` / `method` / `headers` | h2 与 HTTP/1.1 同落 `http`；旧映射把 h2 当 `httpupgrade`，协议不符 |
+| HTTPUpgrade | `network: httpupgrade` + `ws-opts`；或 `network: ws` + `ws-opts.v2ray-http-upgrade=true` | `transport.type=httpupgrade` + `path` / `host` | mihomo 的真实形态是前者，必须从 `ws-opts` 取 path/Host；两种写法都按 httpupgrade 输出 |
+| 不支持的传输 | `xhttp` 等 | — | vmess / vless / trojan 统一白名单；跳过并逐节点告警，不静默降级成裸 TCP |
+| VLESS encryption | 非 `none`（Xray ML-KEM） | — | sing-box 无此字段，跳过并告警 |
+| SS 插件 | `plugin` / `plugin-opts` | `plugin` / `plugin_opts`（SIP003） | `obfs` → `obfs-local`，`v2ray-plugin` 原样；`shadow-tls` 无插件实现，跳过并告警 |
+| TUIC 扩展 | `udp-relay-mode` / `reduce-rtt` | `udp_relay_mode` / `zero_rtt_handshake` | 直接映射 |
+| AnyTLS 空闲会话 | `idle-session-check-interval` / `idle-session-timeout`（int 秒或纯数字字符串） | `idle_session_check_interval` / `idle_session_timeout` | 数字转 `Ns`；带单位的合法 Duration 原样；非法值告警丢弃 |
 
 ## 一行一节点配置形态（surge / quan / quanx / loon / surfboard）
 
@@ -312,7 +326,7 @@ subconverter 一致。
 tuic、anytls、socks5、http。不支持的协议（wireguard、ssh 等）不中断整批导出：跳过并记名，
 通过 `X-Convert-Skipped`（HTTP）或 stderr（CLI）上报，产物里只留可序列化的节点。
 
-## 协议收窄的 link target（`ss` / `ssd` / `ssr` / `trojan` / `v2ray` / `mixed`）
+## 分享链接 target（`ss` / `ssd` / `ssr` / `trojan` / `v2ray` / `v2rayn` / `mixed`）
 
 这些 target 产出的是分享链接而不是客户端配置，全部经整体 base64 包裹（与 subconverter 一致），
 每条链接后补一个换行。协议收窄在引擎侧落成类型过滤（`internal/convert/engine.go` 的
@@ -327,6 +341,7 @@ tuic、anytls、socks5、http。不支持的协议（wireguard、ssh 等）不�
 | `ssr` | 仅 ssr | 一致 |
 | `trojan` | 仅 trojan | 一致 |
 | `v2ray` | 仅 **vmess**（不是 V2Ray JSON） | 一致 |
+| `v2rayn` | 无此 target | **扩展**：不收窄，输出全部可序列化的分享链接。现代 v2rayN / NekoBox / Nekoray 支持这些协议，按 `v2ray` 的旧语义会丢掉 vmess 以外的全部节点 |
 | `vmess` / `base64` / `sing-box` / `list` | **400 `Invalid target!`** | 视为未支持 target |
 
 `-type` 与 target 的隐含收窄同时出现时，`-type` 更具体、胜出。

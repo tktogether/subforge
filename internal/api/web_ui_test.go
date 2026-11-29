@@ -360,7 +360,7 @@ func TestWebUI_Targets(t *testing.T) {
 	for _, x := range targets {
 		have[x] = true
 	}
-	for _, want := range []string{"clash.meta", "surge", "loon", "list", "mixed", "sing-box", "v2ray"} {
+	for _, want := range []string{"clash.meta", "surge", "loon", "list", "mixed", "sing-box", "v2ray", "v2rayn"} {
 		if !have[want] {
 			t.Errorf("/api/targets 缺少 %q", want)
 		}

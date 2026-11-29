@@ -29,9 +29,10 @@ var uaRules = []uaRule{
 	{"Shadowrocket", "quantumult"},
 	{"sing-box", "sing-box"},
 	{"SFI", "sing-box"},
-	{"Nekoray", "v2ray"},
-	{"hiddify", "v2ray"},
-	{"v2rayN", "v2ray"},
+	{"SagerNet", "v2rayn"},
+	{"Nekoray", "v2rayn"},
+	{"hiddify", "v2rayn"},
+	{"v2rayN", "v2rayn"},
 	{"QwertyX", "qwertyx"},
 	{"FoXray", "foxray"},
 }

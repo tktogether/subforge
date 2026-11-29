@@ -107,7 +107,7 @@ func Available() []string {
 	names := []string{
 		"clash.meta", "surge", "quan", "quanx", "loon", "surfboard", "mellow",
 		"list", "mixed", "ss", "ssd", "shadowsocks", "ssr", "shadowsocksr",
-		"trojan", "v2ray", "sing-box", "singbox",
+		"trojan", "v2ray", "v2rayn", "sing-box", "singbox",
 		"ss-sub", "ss-sub-json", "ss-sub-b64", "ssjson",
 	}
 	seen := make(map[string]bool, len(names))

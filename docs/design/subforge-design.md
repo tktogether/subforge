@@ -75,7 +75,7 @@
 
 **功能点清单（README-cn 实测提取）：**
 
-1. **目标格式**：clash / clashr / surge 2-4 / quan / quanx / mellow / surfboard / sing-box / ss / ssd / ssr / v2ray / trojan / mixed（Base64 混合订阅）/ **auto（按 User-Agent 自动识别目标）**
+1. **目标格式**：clash / clashr / surge 2-4 / quan / quanx / mellow / surfboard / sing-box / ss / ssd / ssr / v2ray / v2rayn / trojan / mixed（Base64 混合订阅）/ **auto（按 User-Agent 自动识别目标）**
 2. **INI 外部配置模板**：`[common]` `[node_pref]` `[clash_proxy_group]` `[ruleset]` `[emoji]` `[rename]` 等段落；`!!import` 语法；模板覆盖优先级（URL 参数 > 远程配置 > 本地配置）
 3. **规则集转换接口 `/getruleset`**：1=Surge list / 2=QX list / 3=Clash domain provider / 4=Clash ipcidr provider / 5=Surge DOMAIN-SET / 6=Clash classical
 4. **JS 自定义筛选/排序/重命名**（URL 传 JS 代码，需 token 鉴权才生效——安全先例）
