@@ -109,7 +109,7 @@ SubForge 属于 `project-lifecycle` 的“其他项目”。仓库当前没有 `
 1. 提交时加入 `internal/render/singbox/singbox_fidelity_test.go`，并按仓库流程提交全部改动。
 2. 在 NekoBox 真机导入 sing-box 与 v2rayn 订阅，记录节点数与可连接性；ShadowTLS、xhttp、ML-KEM 节点预期只能由 Clash 侧使用。
 3. 视需要处理 M4 的计数口径。
-4. 按仓库发布流程推送 `v0.8.3` 标签；工作流会构建并推送 `ghcr.io/tktogether/subforge:v0.8.3` 与 `latest`。发布前服务器容器固定使用本地镜像 `subforge:20261129-fix`，发布验证后可切换到官方镜像。
+4. `v0.8.3` 已发布：GitHub Release 与 GHCR `v0.8.3`/`latest` 均已产出，生产容器已切换到官方镜像；详见 [v0.8.3-release-verification.md](v0.8.3-release-verification.md)。
 
 ## 10. 部署记录（2026-11-29）
 
@@ -127,3 +127,9 @@ SubForge 属于 `project-lifecycle` 的“其他项目”。仓库当前没有 `
   - 前端 `/` 与 `ConvertPage` 资源包含 `v2rayn` 文案。
   - 数据计数保持不变：7 个机场、3 个方案、3 个令牌、80 个分组、5 个规则源。
 - 回滚：`docker rm -f subforge && docker rename subforge-old-20261129 subforge && docker start subforge`；如需恢复数据，解压备份 tar。旧容器保留用于回滚，确认稳定后可删除。
+
+### 官方镜像切换（2026-11-29）
+
+- 发布 `v0.8.3` 后，生产容器已从本地镜像 `subforge:20261129-fix` 切换到官方镜像 `ghcr.io/tktogether/subforge:v0.8.3`；`v0.8.3` 与 `latest` 摘要均为 `sha256:1977af78cc1e982b0b1134dc010d1bef768d254886159d4e7a4b2e31e6420011`。
+- 运行版本：`subforge v0.8.3 (commit a4763d59, built 2026-11-29T01:31:55Z)`；`/api/targets` 37 项含 `v2rayn`；sing-box 订阅 148 个代理出站，`sing-box 1.14.6 check` 退出码 0；数据计数不变。
+- 本地修复容器重命名为 `subforge-local-20261129` 并设 `restart=no`；v0.8.2 容器 `subforge-old-20261129` 同样保留为回滚点。
