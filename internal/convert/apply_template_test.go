@@ -11,18 +11,18 @@ import (
 // 否则模板路径会静默丢掉方案的 target/pipeline/include/exclude 与统一最终选择组。
 func TestApplyTemplateKeepsRequestStructuredFields(t *testing.T) {
 	base := Params{
-		Target:            "surge",
-		TargetSpecified:   true,
-		Pipeline:          "clean",
-		Config:            "tpl.ini",
-		Include:           []string{"^HK"},
-		Exclude:           []string{"过期"},
-		Types:             []string{"ss"},
-		Sort:              "name",
-		Sources:           []Source{{Name: "airport", URLs: []string{"http://example.invalid/sub"}}},
-		FinalGroup:        subcfg.FinalGroupConfig{Enabled: true, Mode: subcfg.FinalGroupModeAuto, Name: subcfg.DefaultFinalGroupName, IncludeDirect: true},
-		RuleSourceMeta:    []subcfg.RuleSourceMeta{{Name: "src"}},
-		ProfileName:       "pname",
+		Target:          "surge",
+		TargetSpecified: true,
+		Pipeline:        "clean",
+		Config:          "tpl.ini",
+		Include:         []string{"^HK"},
+		Exclude:         []string{"过期"},
+		Types:           []string{"ss"},
+		Sort:            "name",
+		Sources:         []Source{{Name: "airport", URLs: []string{"http://example.invalid/sub"}}},
+		FinalGroup:      subcfg.FinalGroupConfig{Enabled: true, Mode: subcfg.FinalGroupModeAuto, Name: subcfg.DefaultFinalGroupName, IncludeDirect: true},
+		RuleSourceMeta:  []subcfg.RuleSourceMeta{{Name: "src"}},
+		ProfileName:     "pname",
 	}
 	p, err := ApplyTemplate(config.Semantics{}, base)
 	if err != nil {
