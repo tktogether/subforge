@@ -298,3 +298,303 @@ func TestCondTrojanXHTTPSkipped(t *testing.T) {
 		t.Errorf("缺少 xhttp 跳过告警: %v", r.Warnings())
 	}
 }
+
+// TestCondVlessEncryptionNone encryption=none 大小写不敏感，属于合法值。
+func TestCondVlessEncryptionNone(t *testing.T) {
+	n := node(t, "vless", map[string]any{
+		"uuid": "u", "tls": true, "servername": "s.example.com", "encryption": "NONE",
+	})
+	body, _ := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	if !hasOutbound(t, body, "n-vless") {
+		t.Fatal("encryption=none 的 vless 节点不应被跳过")
+	}
+}
+
+// TestCondTrojanWS trojan 的 ws 传输必须保留 path/Host。
+func TestCondTrojanWS(t *testing.T) {
+	n := node(t, "trojan", map[string]any{
+		"password": "p", "sni": "s.example.com", "network": "ws",
+		"ws-opts": map[string]any{
+			"path":    "/t",
+			"headers": map[string]any{"Host": "t.example.com"},
+		},
+	})
+	body, _ := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	out := outboundByTag(t, body, "n-trojan")
+	tr, ok := out["transport"].(map[string]any)
+	if !ok || tr["type"] != "ws" || tr["path"] != "/t" {
+		t.Errorf("transport = %v，期望 ws + /t", out["transport"])
+	}
+}
+
+// TestCondTransportQUIC quic 传输没有额外选项，只写 type。
+func TestCondTransportQUIC(t *testing.T) {
+	n := node(t, "vmess", map[string]any{"uuid": "u", "network": "quic"})
+	body, _ := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	out := outboundByTag(t, body, "n-vmess")
+	tr, ok := out["transport"].(map[string]any)
+	if !ok || tr["type"] != "quic" {
+		t.Errorf("transport = %v，期望 type=quic", out["transport"])
+	}
+}
+
+// TestCondTransportHTTPHeaders http-opts 的 host/method/headers 都要保留。
+func TestCondTransportHTTPHeaders(t *testing.T) {
+	n := node(t, "vmess", map[string]any{
+		"uuid": "u", "network": "http",
+		"http-opts": map[string]any{
+			"path":    []any{"/p"},
+			"host":    []any{"h.example.com"},
+			"method":  "POST",
+			"headers": map[string]any{"User-Agent": []any{"UA"}},
+		},
+	})
+	body, _ := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	out := outboundByTag(t, body, "n-vmess")
+	tr, _ := out["transport"].(map[string]any)
+	host, _ := tr["host"].([]any)
+	if len(host) != 1 || host[0] != "h.example.com" {
+		t.Errorf("transport.host = %v", tr["host"])
+	}
+	if tr["method"] != "POST" {
+		t.Errorf("transport.method = %v", tr["method"])
+	}
+	headers, _ := tr["headers"].(map[string]any)
+	if headers["User-Agent"] != "UA" {
+		t.Errorf("transport.headers = %v", headers)
+	}
+}
+
+// TestCondTransportHTTPUpgradeOpts 旧字段形态 httpupgrade-opts 也要兼容。
+func TestCondTransportHTTPUpgradeOpts(t *testing.T) {
+	n := node(t, "vmess", map[string]any{
+		"uuid": "u", "network": "httpupgrade",
+		"httpupgrade-opts": map[string]any{
+			"path":    "/hu3",
+			"host":    "hu3.example.com",
+			"headers": map[string]any{"X-Test": "1"},
+		},
+	})
+	body, _ := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	out := outboundByTag(t, body, "n-vmess")
+	tr, ok := out["transport"].(map[string]any)
+	if !ok || tr["type"] != "httpupgrade" || tr["path"] != "/hu3" || tr["host"] != "hu3.example.com" {
+		t.Errorf("transport = %v", out["transport"])
+	}
+	headers, _ := tr["headers"].(map[string]any)
+	if headers["X-Test"] != "1" {
+		t.Errorf("transport.headers = %v", headers)
+	}
+}
+
+// TestCondHy2MPort mport 是 ports 的别名，同样要落成 server_ports。
+func TestCondHy2MPort(t *testing.T) {
+	n := node(t, "hysteria2", map[string]any{
+		"password": "p", "sni": "s.example.com", "mport": "35001-35010",
+	})
+	body, _ := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	out := outboundByTag(t, body, "n-hysteria2")
+	got, _ := out["server_ports"].([]any)
+	if len(got) != 1 || got[0] != "35001:35010" {
+		t.Errorf("server_ports = %v", got)
+	}
+}
+
+// TestCondHy2BadPorts 非法的端口范围只告警丢弃，不影响节点其它字段。
+func TestCondHy2BadPorts(t *testing.T) {
+	n := node(t, "hysteria2", map[string]any{
+		"password": "p", "sni": "s.example.com", "ports": "abc",
+	})
+	body, r := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	out := outboundByTag(t, body, "n-hysteria2")
+	if _, has := out["server_ports"]; has {
+		t.Errorf("非法 ports 不应输出 server_ports: %v", out["server_ports"])
+	}
+	if !hasWarning(r, "无法解析") {
+		t.Errorf("缺少端口范围告警: %v", r.Warnings())
+	}
+}
+
+// TestCondAnyTLSFloatDuration YAML 数字会解成 float64，也要转成 Ns；
+// 已带单位的字符串原样保留。
+func TestCondAnyTLSFloatDuration(t *testing.T) {
+	n := node(t, "anytls", map[string]any{
+		"password": "p", "sni": "s.example.com",
+		"idle-session-check-interval": 30.0, "idle-session-timeout": "1m30s",
+	})
+	body, _ := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	out := outboundByTag(t, body, "n-anytls")
+	if out["idle_session_check_interval"] != "30s" {
+		t.Errorf("idle_session_check_interval = %v", out["idle_session_check_interval"])
+	}
+	if out["idle_session_timeout"] != "1m30s" {
+		t.Errorf("idle_session_timeout = %v", out["idle_session_timeout"])
+	}
+}
+
+// TestCondAnyTLSBadDuration 非法时长告警丢弃。
+func TestCondAnyTLSBadDuration(t *testing.T) {
+	n := node(t, "anytls", map[string]any{
+		"password": "p", "sni": "s.example.com", "idle-session-timeout": "abc",
+	})
+	body, r := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	out := outboundByTag(t, body, "n-anytls")
+	if _, has := out["idle_session_timeout"]; has {
+		t.Errorf("非法时长不应输出: %v", out["idle_session_timeout"])
+	}
+	if !hasWarning(r, "不是合法时长") {
+		t.Errorf("缺少时长告警: %v", r.Warnings())
+	}
+}
+
+// TestCondSSV2RayPlugin v2ray-plugin 的 mode/host/path/tls/mux 要按 SIP003 组装。
+func TestCondSSV2RayPlugin(t *testing.T) {
+	n := node(t, "ss", map[string]any{
+		"cipher": "aes-256-gcm", "password": "p",
+		"plugin": "v2ray-plugin",
+		"plugin-opts": map[string]any{
+			"mode": "websocket", "host": "a.example.com", "path": "/ws",
+			"tls": true, "mux": true,
+		},
+	})
+	body, _ := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	out := outboundByTag(t, body, "n-ss")
+	if out["plugin"] != "v2ray-plugin" {
+		t.Errorf("plugin = %v", out["plugin"])
+	}
+	if out["plugin_opts"] != "mode=websocket;host=a.example.com;path=/ws;tls;mux=8" {
+		t.Errorf("plugin_opts = %v", out["plugin_opts"])
+	}
+}
+
+// TestServerPortsVariants 覆盖端口范围的合法/非法分支。
+func TestServerPortsVariants(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+		ok   bool
+	}{
+		{"35000-39000", []string{"35000:39000"}, true},
+		{"40000", []string{"40000:40000"}, true},
+		{"40000,", []string{"40000:40000"}, true},
+		{"", nil, false},
+		{"abc", nil, false},
+		{"0-10", nil, false},
+		{"20-10", nil, false},
+		{"1-70000", nil, false},
+		{"abc-def", nil, false},
+	}
+	for _, c := range cases {
+		got, ok := serverPorts(c.in)
+		if ok != c.ok {
+			t.Errorf("serverPorts(%q) ok=%v，期望 %v", c.in, ok, c.ok)
+			continue
+		}
+		if c.ok && (len(got) != len(c.want) || got[0] != c.want[0]) {
+			t.Errorf("serverPorts(%q) = %v，期望 %v", c.in, got, c.want)
+		}
+	}
+}
+
+// TestRawPortsVariants 覆盖 rawPorts 的类型分支。
+func TestRawPortsVariants(t *testing.T) {
+	raw := map[string]any{
+		"s": " 40000 ", "i": 40000, "i64": int64(40000),
+		"f": 40000.0, "bad": 40000.5, "nil": nil,
+	}
+	for key, want := range map[string]string{
+		"s": "40000", "i": "40000", "i64": "40000", "f": "40000",
+		"bad": "", "nil": "", "missing": "",
+	} {
+		if got := rawPorts(raw, key); got != want {
+			t.Errorf("rawPorts(%q) = %q，期望 %q", key, got, want)
+		}
+	}
+}
+
+// TestDurationValueVariants 覆盖 durationValue 的类型与非法值分支。
+func TestDurationValueVariants(t *testing.T) {
+	cases := []struct {
+		in   any
+		want string
+		ok   bool
+	}{
+		{30, "30s", true},
+		{int64(30), "30s", true},
+		{30.0, "30s", true},
+		{30.5, "", false},
+		{"30", "30s", true},
+		{"1m30s", "1m30s", true},
+		{"", "", false},
+		{"abc", "", false},
+		{0, "", false},
+		{int64(0), "", false},
+	}
+	for _, c := range cases {
+		got, ok := durationValue(c.in)
+		if got != c.want || ok != c.ok {
+			t.Errorf("durationValue(%v) = %q,%v，期望 %q,%v", c.in, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+// TestFirstStringVariants 覆盖 firstString 的类型分支。
+func TestFirstStringVariants(t *testing.T) {
+	cases := []struct {
+		in   any
+		want string
+	}{
+		{"x", "x"},
+		{[]string{"a", "b"}, "a"},
+		{[]string{}, ""},
+		{[]any{"a"}, "a"},
+		{[]any{}, ""},
+		{123, ""},
+	}
+	for _, c := range cases {
+		if got := firstString(c.in); got != c.want {
+			t.Errorf("firstString(%v) = %q，期望 %q", c.in, got, c.want)
+		}
+	}
+}
+
+// TestCondSSV2RayPluginEmpty 空 plugin-opts 也要能产出合法出站。
+func TestCondSSV2RayPluginEmpty(t *testing.T) {
+	n := node(t, "ss", map[string]any{
+		"cipher": "aes-256-gcm", "password": "p",
+		"plugin": "v2ray-plugin", "plugin-opts": map[string]any{},
+	})
+	body, _ := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	out := outboundByTag(t, body, "n-ss")
+	if out["plugin"] != "v2ray-plugin" || out["plugin_opts"] != "" {
+		t.Errorf("plugin/plugin_opts = %v/%v", out["plugin"], out["plugin_opts"])
+	}
+}
+
+// TestCondTransportHTTPUpgradeLegacyOpts 覆盖 http-upgrade-opts 旧写法与缺失 Host。
+func TestCondTransportHTTPUpgradeLegacyOpts(t *testing.T) {
+	n := node(t, "vmess", map[string]any{
+		"uuid": "u", "network": "httpupgrade",
+		"http-upgrade-opts": map[string]any{"path": "/hu4"},
+	})
+	body, _ := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	out := outboundByTag(t, body, "n-vmess")
+	tr, ok := out["transport"].(map[string]any)
+	if !ok || tr["type"] != "httpupgrade" || tr["path"] != "/hu4" {
+		t.Errorf("transport = %v", out["transport"])
+	}
+	if _, has := tr["host"]; has {
+		t.Errorf("缺失 Host 时不应输出 host: %v", tr["host"])
+	}
+}
+
+// TestCondTransportHTTPUpgradeNoOpts 没有任何 opts 时只输出 type。
+func TestCondTransportHTTPUpgradeNoOpts(t *testing.T) {
+	n := node(t, "vmess", map[string]any{"uuid": "u", "network": "httpupgrade"})
+	body, _ := renderWith(t, DefaultOptions(), baseReq(model.NodeList{n}))
+	out := outboundByTag(t, body, "n-vmess")
+	tr, ok := out["transport"].(map[string]any)
+	if !ok || tr["type"] != "httpupgrade" {
+		t.Errorf("transport = %v", out["transport"])
+	}
+}
