@@ -57,6 +57,7 @@ type Server struct {
 	cfg        Config
 	engine     *convert.Engine
 	logger     *log.Logger
+	consoleLog *log.Logger
 	startedAt  time.Time
 	http       *http.Client
 	logBuf     *LogBuffer
@@ -98,10 +99,11 @@ func New(cfg Config) *Server {
 	if cfg.Logger == nil {
 		cfg.Logger = log.Default()
 	}
-	// 日志同时写原目标与环形缓冲区：/api/logs 靠它读最近的请求日志，
-	// 而原 logger（stderr 或测试的 discard）保持不变。
-	cfg.Logger = log.New(io.MultiWriter(cfg.Logger.Writer(), cfg.LogBuffer),
-		cfg.Logger.Prefix(), cfg.Logger.Flags())
+	// 程序日志同时写原目标与环形缓冲区；请求日志走独立通道（见 requestLogger），
+	// 只写原目标，避免请求量把程序日志挤掉。
+	consoleLogger := cfg.Logger
+	cfg.Logger = log.New(io.MultiWriter(consoleLogger.Writer(), cfg.LogBuffer),
+		consoleLogger.Prefix(), consoleLogger.Flags())
 	if cfg.StartedAt.IsZero() {
 		cfg.StartedAt = time.Now().UTC()
 	}
@@ -116,7 +118,7 @@ func New(cfg Config) *Server {
 		cfg.HTTPClient = &http.Client{Timeout: cfg.Timeout}
 	}
 	return &Server{
-		cfg: cfg, engine: cfg.Engine, logger: cfg.Logger,
+		cfg: cfg, engine: cfg.Engine, logger: cfg.Logger, consoleLog: consoleLogger,
 		startedAt: cfg.StartedAt, http: cfg.HTTPClient,
 		logBuf: cfg.LogBuffer, historyBuf: cfg.HistoryBuffer,
 	}
@@ -151,7 +153,7 @@ func (s *Server) Routes() http.Handler {
 	r := chi.NewRouter()
 
 	r.Use(chimw.RequestID)
-	r.Use(requestLogger(s.logger))
+	r.Use(requestLogger(s.consoleLog, s.logBuf))
 	r.Use(chimw.Recoverer)
 	// /subscribe 用订阅令牌（sub_token）自鉴权，必须豁免全局访问令牌校验：
 	// middleware.go 的 presented() 会把 query 上的 token 当服务端令牌比对，不豁免则永远 401。

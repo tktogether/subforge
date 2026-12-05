@@ -149,8 +149,8 @@ func TestCondDiffLines(t *testing.T) {
 
 func TestCondLogBuffer(t *testing.T) {
 	b := NewLogBuffer(0)
-	if b.max != 500 {
-		t.Fatalf("max=%d", b.max)
+	if b.maxProgram != 500 {
+		t.Fatalf("max=%d", b.maxProgram)
 	}
 	b = NewLogBuffer(2)
 	b.Write([]byte("   \n"))
@@ -683,7 +683,7 @@ func TestCondDirectHandlers(t *testing.T) {
 	req6 := httptest.NewRequest("GET", "/api/history", nil)
 	s2.handleAPIHistory(rr6, req6)
 	// handleAPILogs nil entries branch
-	lb := &LogBuffer{max: 10}
+	lb := &LogBuffer{maxProgram: 10, maxRequest: 10}
 	_ = lb
 	s4 := &Server{logger: quietLogger(), logBuf: NewLogBuffer(1)}
 	rr7 := httptest.NewRecorder()

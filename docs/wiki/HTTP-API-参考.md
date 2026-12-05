@@ -385,11 +385,13 @@ curl -X POST "http://127.0.0.1:25500/api/convert" \
 | GET | `/api/configs` | 返回 `{"configs":[...],"default":"..."}` |
 | GET | `/api/stats` | 历史统计、日志行数与最近一次转换快照 |
 | GET | `/api/history` | 最近 50 条转换历史，最新在前 |
-| GET | `/api/logs` | `{"logs":[{"id","ts","line"}]}`，支持 `since` 游标，最多 200 条 |
+| GET | `/api/logs` | `{"logs":[...],"counts":{"request":N,"program":N},"startedAt":"..."}`；日志含 `kind`（request/program）、`level`（info/warn/error）与结构化字段，支持 `since`、`limit`（1-1000，默认 200；<=0 同默认）、`kind`、`level` 过滤 |
 | GET | `/api/targets` | 支持的 target 字符串数组 |
 | GET | `/api/rulesets` | 当前模板的 `{"rulesets":{...},"rules":[...]}` |
 
-Rule-Bot 建议队列未启用时，确认与拒绝接口返回 501 `Rule-Bot 建议队列未启用`（`internal/api/suggestions.go:20-114`）。`/api/logs` 的 `since` 为上一批最后一条的 `id`，用于增量拉取（`internal/api/web.go:130-137`）。
+Rule-Bot 建议队列未启用时，确认与拒绝接口返回 501 `Rule-Bot 建议队列未启用`（`internal/api/suggestions.go:20-114`）。`/api/logs` 的 `since` 为上一批最后一条的 `id`，用于增量拉取。
+
+`/api/logs` 的请求日志与程序日志分通道保存（各 500 条），共用递增 `id`。请求日志字段：`method`、`path`、`status`、`durationMs`、`bytes`、`clientIp`、`userAgent`、`requestId`，以及响应头派生的 `format`、`nodes`、`skipped`；程序日志字段：`component`（如 `serve`/`subscribe`）与 `line`。静态资源、`/healthz`、`/api/version`、`/api/metrics`、pprof、`/api/logs` 轮询自身，以及 `Accept: text/html` 的控制台页面导航仍写控制台，但不进请求日志；浏览器直接打开 `/sub`、`/subscribe` 等数据入口仍会记录。进入缓冲区的 URL、`token=` 等凭据与 `/api/tokens/{token}` 路径会脱敏，单条字段有长度上限。`startedAt` 用于客户端在服务端重启后重置 `since` 游标。非法 `kind`/`level`/`limit` 返回 400（`internal/api/web.go:130-175`）。
 
 `/api/targets` 返回 `registry.Available()` 的结果（`internal/api/web.go:109-111`），共 37 项：`clash.meta`、`surge`、`quan`、`quanx`、`loon`、`surfboard`、`mellow`、`list`、`mixed`、`ss`、`ssd`、`shadowsocks`、`ssr`、`shadowsocksr`、`trojan`、`v2ray`、`v2rayn`、`sing-box`、`singbox`、`ss-sub`、`ss-sub-json`、`ss-sub-b64`、`ssjson`、`quantumult`、`quantumultx`、`surge2`、`surge3`、`surge4`、`suri`、`clash-json`、`clashmeta-json`、`mellow-ios`、`sssub`，以及 `clash`、`clash.meta`、`clashmeta`、`mihomo` 四个名字各加一个 `.json` 后缀构成的别名（`internal/render/registry/registry.go:106-150`）。
 
@@ -412,7 +414,7 @@ Rule-Bot 建议队列未启用时，确认与拒绝接口返回 501 `Rule-Bot �
 
 ## 7. GET /subscribe
 
-`/subscribe` 按数据库当前状态实时编译一份订阅配置，不生成磁盘产物（`internal/api/subscription.go:560-748`）。请求必须带 `token` 查询参数，缺少时返回 400 `缺少 token 参数`；令牌不存在时返回 404。
+`/subscribe` 按数据库当前状态生成订阅配置：默认组合优先命中 SQLite 里的预生成产物（`sub_artifacts`），未命中或带定制参数时实时编译；不写磁盘文件。请求必须带 `token` 查询参数，缺少时返回 400 `缺少 token 参数`；令牌不存在时返回 404。
 
 ```mermaid
 sequenceDiagram
@@ -422,27 +424,32 @@ sequenceDiagram
   C->>S: GET /subscribe?token=...
   S->>DB: 读取令牌与五个定制字段
   S->>DB: 读取启用的机场、自建节点、分组与规则
-  S->>S: 编译管线并渲染目标格式
+  S->>DB: 查预生成产物（版本与 target 均匹配则直接返回）
+  S->>S: 未命中时编译管线并渲染目标格式
   S-->>C: 200 纯文本配置，可带 Subscription-Userinfo
 ```
 
 ### 7.1 请求参数与优先级
 
-支持的查询参数为 `target`、`pipeline`、`config`、`include`、`exclude`。每个参数的取值优先级为「查询参数显式给出 > 令牌字段 > 回落默认值」（`internal/api/subscription.go:575-608`）。
+支持的查询参数为 `target`、`pipeline`、`config`、`include`、`exclude`。每个参数的取值优先级为「查询参数显式给出 > 令牌字段 > 方案字段 > 回落默认值」。`target` 有额外规则：令牌/方案的非默认 target 视为刻意指定；未指定或写的是默认 `clash.meta`（含 `clash` / `mihomo` / `yaml` 等别名）时按 User-Agent 推断（v2rayN/v2rayNG → `v2rayn`、Surge → `surge` 等），推断结果不可渲染时回落 `clash.meta`。同一令牌可同时服务 FlClash（YAML）与 v2rayNG（`v2rayn`）。
 
 ```mermaid
 flowchart TD
-  A[请求到达 subscribe] --> B{查询参数是否给出}
-  B -->|是| C[采用查询参数]
-  B -->|否| D{令牌字段是否非空}
-  D -->|是| E[采用令牌字段]
-  D -->|否| F[采用回落默认值]
+  A[请求到达 subscribe] --> B{query 是否给出 target}
+  B -->|是| C[采用 query target]
+  B -->|否| D{令牌/方案是否为非默认 target}
+  D -->|是| E[采用令牌/方案 target]
+  D -->|否| U{UA 能否推断出可渲染目标}
+  U -->|是| V[采用 UA 推断目标]
+  U -->|否| F{令牌/方案是否写了 clash.meta}
+  F -->|是| G[采用 clash.meta]
+  F -->|否| H[采用默认 clash.meta]
 ```
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `token` | 字符串 | — | 订阅令牌，必填 |
-| `target` | 字符串 | `clash.meta` | 目标格式 |
+| `target` | 字符串 | 按 UA 推断，兜底 `clash.meta` | 目标格式 |
 | `pipeline` | 字符串 | 配置表 `subscribe.pipeline` | 命名管线 |
 | `config` | 字符串 | 令牌字段 | INI 模板，按逗号切分 |
 | `include` | 字符串 | 令牌字段 | 节点名包含正则，按逗号切分 |
@@ -452,7 +459,7 @@ flowchart TD
 
 生成时读取「已启用且配置了订阅地址」的机场与「已启用」的自建节点；两者都为空时返回 400 `没有启用的订阅或自建节点`（`internal/api/subscription.go:609-647`）。自建节点会逐条写入临时文件，文件名形如 `self-<id>.txt`，权限 0600，请求结束后删除（`internal/api/subscription.go:622-647`）。代理分组会映射为目标格式的策略组：`regex` 非空时作为成员模式，`url` 作为检测地址，`interval` 作为检测间隔（`internal/api/subscription.go:654-674`）。规则行按 `rule_type,rule_param,policy` 拼装，`policy` 取 `rule_config` 对应的分组名，`resolve_dns` 为真时追加 `,no-resolve`（`internal/api/subscription.go:676-698`）。
 
-响应为 `text/plain; charset=utf-8` 纯文本，且不写 `Content-Disposition`（`internal/api/subscription.go:747`）。当流量策略可用时，响应会带上 `Subscription-Userinfo` 头，格式为 `upload=<字节>; download=<字节>; total=<字节>; expire=<Unix 秒>`（`internal/traffic/traffic.go:69-71`）。参与聚合的只有「启用、订阅地址非空且流量刷新时间大于 0」的机场（`internal/api/subscription.go:722-746`）。
+响应为 `text/plain; charset=utf-8` 纯文本；`setSubscribeHeaders` 会写 `Content-Disposition`、`profile-title`，实时编译路径在存在跳过/降级项时写 `X-Convert-Skipped` 计数。当流量策略可用时，响应会带上 `Subscription-Userinfo` 头，格式为 `upload=<字节>; download=<字节>; total=<字节>; expire=<Unix 秒>`（`internal/traffic/traffic.go:69-71`）。参与聚合的只有「启用、订阅地址非空且流量刷新时间大于 0」的机场（`internal/api/subscription.go:722-746`）。
 
 ## 8. 调试与指标端点
 

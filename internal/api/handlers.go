@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
@@ -354,6 +353,10 @@ func redactPath(p string) string {
 	return p
 }
 
+// urlQueryKeys 是需要按 URL 处理、不能只保留原值的查询参数：它们的值本身
+// 常常是带 token 的订阅/模板/规则集地址。
+var urlQueryKeys = []string{"url", "insert", "config", "ruleset"}
+
 // redactURI 对请求 URI 的路径与查询做脱敏，日志与错误响应共用。
 func redactURI(raw string) string {
 	u, err := url.Parse(raw)
@@ -369,19 +372,49 @@ func redactURI(raw string) string {
 			changed = true
 		}
 	}
+	for _, key := range urlQueryKeys {
+		vals, ok := q[key]
+		if !ok {
+			continue
+		}
+		for i, v := range vals {
+			vals[i] = redactURLValues(v)
+		}
+		q[key] = vals
+		changed = true
+	}
 	if changed {
 		u.RawQuery = q.Encode()
 	}
 	return u.String()
 }
 
-// redactSecretText 兜底处理错误文本里可能出现的 key=value 形式凭据。
-func redactSecretText(text string) string {
-	for _, key := range secretQueryKeys {
-		re := regexp.MustCompile(`(?i)(` + regexp.QuoteMeta(key) + `=)[^&\s"']+`)
-		text = re.ReplaceAllString(text, "${1}***")
+// redactURLValues 把 URL 列表压缩成「scheme://host/***」，去掉路径与查询里
+// 可能携带的 token；多个来源用 ; 分隔。无法解析的值整体打码。
+func redactURLValues(raw string) string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool { return r == '|' || r == ';' })
+	if len(parts) == 0 {
+		return "***"
 	}
-	return text
+	for i, part := range parts {
+		u, err := url.Parse(strings.TrimSpace(part))
+		if err != nil || u.Scheme == "" {
+			parts[i] = "***"
+			continue
+		}
+		if u.Host == "" {
+			parts[i] = u.Scheme + "://***"
+			continue
+		}
+		parts[i] = u.Scheme + "://" + u.Host + "/***"
+	}
+	return strings.Join(parts, ";")
+}
+
+// redactSecretText 兜底处理错误文本里可能出现的 key=value / 百分号编码凭据
+// 与内嵌 URL。与日志缓冲区共用同一套规则，避免两处口径漂移。
+func redactSecretText(text string) string {
+	return redactLogText(text)
 }
 
 // apiErrorText 返回 (给用户看的文案, 排障用的原始报文)。

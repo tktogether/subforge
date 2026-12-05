@@ -129,10 +129,30 @@ export interface HistoryEntry {
   urlCount: number
 }
 
+export type LogKind = 'request' | 'program'
+export type LogLevel = 'info' | 'warn' | 'error'
+
+// 请求日志与程序日志共用一条记录结构：kind 决定使用哪组字段。
+// line 始终是一条可复制/可搜索的完整摘要，兼容旧版只有 line 的消费方。
 export interface LogEntry {
   id: number
   ts: string
+  kind?: LogKind
+  level?: LogLevel
   line: string
+  component?: string
+
+  method?: string
+  path?: string
+  status?: number
+  durationMs?: number
+  bytes?: number
+  clientIp?: string
+  userAgent?: string
+  requestId?: string
+  format?: string
+  nodes?: number
+  skipped?: number
 }
 
 export interface StatsHistory {
@@ -190,6 +210,9 @@ export interface RulesetsResponse {
 
 export interface LogsResponse {
   logs: LogEntry[]
+  counts?: { request: number; program: number }
+  // 服务端启动时间：进程重启后 ID 会从 1 重新开始，前端据此重置 since 游标。
+  startedAt?: string
 }
 
 export interface DiffLine {
@@ -599,7 +622,8 @@ export const endpoints = {
   configs: (): Promise<{ configs: string[]; default: string }> =>
     api.get<{ configs: string[]; default: string }>('/api/configs'),
   rulesets: (config: string): Promise<RulesetsResponse> => api.get<RulesetsResponse>('/api/rulesets', { query: { config } }),
-  logs: (since: number): Promise<LogsResponse> => api.get<LogsResponse>('/api/logs', { query: { since } }),
+  logs: (since: number, opts?: { limit?: number; kind?: string; level?: string }): Promise<LogsResponse> =>
+    api.get<LogsResponse>('/api/logs', { query: { since, ...opts } }),
   convert: (body: ConvertRequest): Promise<ConvertResponse> => api.post<ConvertResponse>('/api/convert', body),
   diff: (a: string, b: string): Promise<DiffResponse> => api.post<DiffResponse>('/api/diff', { a, b }),
 

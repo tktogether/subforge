@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	chimw "github.com/go-chi/chi/v5/middleware"
 
@@ -52,7 +53,8 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 	total, cached, urlTotal := s.historyBuf.Stats()
 	logs := 0
 	if s.logBuf != nil {
-		logs = len(s.logBuf.All())
+		req, prog := s.logBuf.Counts()
+		logs = req + prog
 	}
 	cacheHitRate := 0.0
 	if urlTotal > 0 {
@@ -128,12 +130,63 @@ func (s *Server) handleAPIRulesets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAPILogs(w http.ResponseWriter, r *http.Request) {
-	since, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("since")), 10, 64)
-	entries := s.logBuf.Since(since, 200)
+	q := r.URL.Query()
+	since, _ := strconv.ParseInt(strings.TrimSpace(q.Get("since")), 10, 64)
+	limit := 200
+	if v := strings.TrimSpace(q.Get("limit")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n > 1000 {
+			s.writeAPIError(w, r, http.StatusBadRequest, fmt.Errorf("limit 需要 1-1000 的整数"))
+			return
+		}
+		if n > 0 {
+			limit = n
+		}
+	}
+	kind, ok := parseLogKind(q.Get("kind"))
+	if !ok {
+		s.writeAPIError(w, r, http.StatusBadRequest, fmt.Errorf("kind 只能是 all/request/program"))
+		return
+	}
+	level, ok := parseLogLevel(q.Get("level"))
+	if !ok {
+		s.writeAPIError(w, r, http.StatusBadRequest, fmt.Errorf("level 只能是 all/info/warn/error"))
+		return
+	}
+	entries := s.logBuf.Query(since, limit, kind, level)
 	if entries == nil {
 		entries = []LogEntry{}
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{"logs": entries})
+	reqCount, progCount := s.logBuf.Counts()
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"logs":      entries,
+		"counts":    map[string]int{"request": reqCount, "program": progCount},
+		"startedAt": s.startedAt.UTC().Format(time.RFC3339),
+	})
+}
+
+// parseLogKind 归一化日志分类参数；空值与 all 等价。
+func parseLogKind(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "all":
+		return "all", true
+	case LogKindRequest, LogKindProgram:
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
+// parseLogLevel 归一化日志级别参数；空值与 all 等价。
+func parseLogLevel(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "all":
+		return "all", true
+	case LogLevelInfo, LogLevelWarn, LogLevelError:
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
 }
 
 type apiConvertReq struct {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -159,6 +160,12 @@ func cmdServe(args []string) error {
 		return err
 	}
 
+	// 程序日志统一写 stderr + 内存缓冲：控制台「程序日志」与应用日志是同一条流。
+	// 请求日志由 API 中间件单独进 request 通道，不会混进程序日志。
+	logBuf := api.NewLogBuffer(0)
+	consoleLogger := log.New(os.Stderr, "", log.LstdFlags)
+	log.SetOutput(io.MultiWriter(os.Stderr, logBuf))
+
 	// 默认只监听本机。这个服务会向外部发订阅请求，一旦绑到所有网卡又没有令牌，
 	// 就成了一个能借用本机网络去拉别人订阅的开放中转——启动时把这个组合警告出来。
 	// 这里只警告不拦截：用户可能在反向代理或内网隔离环境里刻意这么部署。
@@ -211,7 +218,8 @@ func cmdServe(args []string) error {
 		Token:      func() string { return snap.Load().Token },
 		Timeout:    timeout,
 		Name:       "subforge",
-		Logger:     log.Default(),
+		Logger:     consoleLogger,
+		LogBuffer:  logBuf,
 		DataDir:    dataDir,
 		PProf:      pprofEnabled,
 		HTTPClient: safeClient,
