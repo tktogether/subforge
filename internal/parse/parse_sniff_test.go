@@ -1,6 +1,7 @@
 package parse
 
 import (
+	"encoding/base64"
 	"testing"
 )
 
@@ -35,6 +36,44 @@ func TestSniff(t *testing.T) {
 			t.Fatalf("format=%v encoded=%v", res.Format, res.Encoded)
 		}
 	})
+	t.Run("带注释头的ClashYAML", func(t *testing.T) {
+		res, err := Sniff([]byte("# 此配置由 SubForge 自动生成\n\n# 配置名: 默认\n---\nmixed-port: 7890\nproxies:\n  - name: n1\n    type: ss\n"))
+		if err != nil {
+			t.Fatalf("Sniff: %v", err)
+		}
+		if res.Format != FormatClashYAML || res.Encoded {
+			t.Fatalf("format=%v encoded=%v", res.Format, res.Encoded)
+		}
+	})
+	t.Run("带注释头的分享链接", func(t *testing.T) {
+		res, err := Sniff([]byte("# 订阅说明\n# 第二行\n\nss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388#n\n"))
+		if err != nil {
+			t.Fatalf("Sniff: %v", err)
+		}
+		if res.Format != FormatLinks || res.Encoded {
+			t.Fatalf("format=%v encoded=%v", res.Format, res.Encoded)
+		}
+	})
+	t.Run("带注释头的Base64", func(t *testing.T) {
+		body := "ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388#n\n"
+		encoded := base64.StdEncoding.EncodeToString([]byte(body))
+		res, err := Sniff([]byte("# 订阅说明\n" + encoded))
+		if err != nil {
+			t.Fatalf("Sniff: %v", err)
+		}
+		if res.Format != FormatLinks || !res.Encoded {
+			t.Fatalf("format=%v encoded=%v", res.Format, res.Encoded)
+		}
+	})
+	t.Run("UTF8 BOM 注释头", func(t *testing.T) {
+		res, err := Sniff(append([]byte{0xEF, 0xBB, 0xBF}, []byte("# c\nproxies:\n  - name: n\n")...))
+		if err != nil {
+			t.Fatalf("Sniff: %v", err)
+		}
+		if res.Format != FormatClashYAML {
+			t.Fatalf("format=%v", res.Format)
+		}
+	})
 	t.Run("空内容", func(t *testing.T) {
 		if _, err := Sniff([]byte("   \n\n")); err == nil {
 			t.Error("空白内容应报错")
@@ -45,6 +84,21 @@ func TestSniff(t *testing.T) {
 			t.Error("垃圾内容应报错")
 		}
 	})
+}
+
+func TestFirstContentLine(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"", ""},
+		{"\n  \n", ""},
+		{"# 只有注释\n# 第二行", ""},
+		{"%YAML 1.2\n---\nproxies:\n  - name: n", "proxies:"},
+		{"\n---\n# c\nss://abc@example.com:8388#n", "ss://abc@example.com:8388#n"},
+	}
+	for _, c := range cases {
+		if got, _ := contentLine(c.in); got != c.want {
+			t.Errorf("contentLine(%q) = %q，want %q", c.in, got, c.want)
+		}
+	}
 }
 
 func TestDecodeSubscription_AllForms(t *testing.T) {

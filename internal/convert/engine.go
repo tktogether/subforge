@@ -67,6 +67,9 @@ type Result struct {
 	Body []byte
 	// Format 渲染器名。
 	Format string
+	// Target 是模板合并后的生效 target 名（小写；空 target 归一为 clash.meta）。
+	// 订阅产物用它判断「这份产物是不是给当前客户端目标格式的」。
+	Target string
 	// Nodes 管线后的节点数。
 	Nodes int
 	// RawNodes 拉取解析到的节点总数（管线前）。
@@ -192,7 +195,11 @@ func (e *Engine) Run(ctx context.Context, p Params) (Result, error) {
 				recordFailure(unit, label, err)
 				continue
 			}
-			unitList = append(unitList, model.NewNodeList(dec.Nodes, res.Source.Name)...)
+			source := strings.TrimSpace(unit.Name)
+			if source == "" {
+				source = sourceName(u)
+			}
+			unitList = append(unitList, model.NewNodeList(dec.Nodes, source)...)
 			collectProviders(dec.Providers)
 			cached = append(cached, res.FromCache)
 		}
@@ -207,9 +214,12 @@ func (e *Engine) Run(ctx context.Context, p Params) (Result, error) {
 				recordFailure(unit, label, err)
 				continue
 			}
-			base := filepath.Base(f)
-			fileSources[base] = true
-			unitList = append(unitList, model.NewNodeList(dec.Nodes, base)...)
+			source := strings.TrimSpace(unit.Name)
+			if source == "" {
+				source = filepath.Base(f)
+			}
+			fileSources[source] = true
+			unitList = append(unitList, model.NewNodeList(dec.Nodes, source)...)
 			collectProviders(dec.Providers)
 		}
 
@@ -260,6 +270,26 @@ func (e *Engine) Run(ctx context.Context, p Params) (Result, error) {
 	if nodes.IsEmpty() {
 		return Result{}, ErrNoNodes
 	}
+	// Clash 系产物的下限是内嵌 mihomo 能加载：单个节点被内核拒绝会让整份配置
+	// 加载失败（例如 Snell v6 需要 mihomo 1.19.34+）。这里按内核兼容性裁剪，
+	// 丢掉的节点名与原因进告警；分组里指向这些节点的字面量成员也一并剔除。
+	nodes, droppedNodes, compatWarns := kernelCompatibleNodes(nodes, renderer.Name())
+	if nodes.IsEmpty() {
+		// 全部节点都被内核拒绝时，只报"没有可用节点"无法定位；把逐节点原因带上。
+		if len(compatWarns) > 0 {
+			// 错误体只带前 5 条明细：大订阅被整体拒绝时，把全部节点错误拼进
+			// HTTP body 既超出客户端阅读范围，也可能把本地路径等细节放大。
+			details := compatWarns
+			suffix := ""
+			if len(details) > 5 {
+				suffix = fmt.Sprintf("；等 %d 个", len(details))
+				details = details[:5]
+			}
+			return Result{}, fmt.Errorf("%w；%d 个节点被内嵌 mihomo 拒绝：%s%s",
+				ErrNoNodes, len(compatWarns), strings.Join(details, "；"), suffix)
+		}
+		return Result{}, ErrNoNodes
+	}
 
 	profile := e.Profile
 	if name := strings.TrimSpace(p.ProfileName); name != "" {
@@ -270,6 +300,7 @@ func (e *Engine) Run(ctx context.Context, p Params) (Result, error) {
 	}
 	groups := expandGroupExtras(eff.Groups, nodes, fileSources)
 	groups = ResolveGroups(groups, nodes.Names())
+	groups = pruneDroppedMembers(groups, droppedNodes)
 	var finalGroupReport *render.FinalGroupReport
 	var finalGroupWarns []string
 	if eff.FinalGroup.Enabled {
@@ -295,6 +326,7 @@ func (e *Engine) Run(ctx context.Context, p Params) (Result, error) {
 	result := Result{
 		Body:         body,
 		Format:       renderer.Name(),
+		Target:       effectiveTargetName(eff.Target),
 		Nodes:        nodes.Len(),
 		RawNodes:     rawNodes,
 		Failures:     failures,
@@ -307,14 +339,16 @@ func (e *Engine) Run(ctx context.Context, p Params) (Result, error) {
 	if wr, ok := renderer.(render.WarningReporter); ok {
 		result.Warnings = wr.Warnings()
 	}
-	if len(sourceWarns) > 0 || len(eff.TemplateWarnings) > 0 || len(planRes.Warnings) > 0 || len(overrideWarns) > 0 || len(finalGroupWarns) > 0 {
-		// 来源处理告警、模板提示、管线告警与统一选择组提示排在渲染阶段提示前面。
-		head := make([]string, 0, len(sourceWarns)+len(eff.TemplateWarnings)+len(planRes.Warnings)+len(overrideWarns)+len(finalGroupWarns))
+	if len(sourceWarns) > 0 || len(eff.TemplateWarnings) > 0 || len(planRes.Warnings) > 0 || len(overrideWarns) > 0 || len(finalGroupWarns) > 0 || len(compatWarns) > 0 {
+		// 来源处理告警、模板提示、管线告警、内核兼容性裁剪与统一选择组提示
+		// 排在渲染阶段提示前面。
+		head := make([]string, 0, len(sourceWarns)+len(eff.TemplateWarnings)+len(planRes.Warnings)+len(overrideWarns)+len(finalGroupWarns)+len(compatWarns))
 		head = append(head, sourceWarns...)
 		head = append(head, eff.TemplateWarnings...)
 		head = append(head, planRes.Warnings...)
 		head = append(head, overrideWarns...)
 		head = append(head, finalGroupWarns...)
+		head = append(head, compatWarns...)
 		result.Warnings = append(head, result.Warnings...)
 	}
 	return result, nil
@@ -462,6 +496,15 @@ func resolveTarget(p Params) (Params, string) {
 		p.Types = lt.Types
 	}
 	return p, lt.Renderer
+}
+
+// effectiveTargetName 归一产物记录用的 target 名：去空白、小写，空值按
+// registry 的默认行为记成 clash.meta。只用于产物目标比对，不参与渲染。
+func effectiveTargetName(target string) string {
+	if t := strings.ToLower(strings.TrimSpace(target)); t != "" {
+		return t
+	}
+	return "clash.meta"
 }
 
 // ResolveTemplates 只解释模板链（本地模板 + config 指向的远程模板），返回其中的

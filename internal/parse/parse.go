@@ -69,9 +69,24 @@ func normalizeObfsNone(nodes []map[string]any) {
 
 // Validate 用内核构建运行期代理，校验单个 Clash 配置 map 是否被内核接受。
 // 不发起网络连接，仅做结构校验与构造。
-func Validate(mapping map[string]any) error {
-	if _, err := mihomoadapter.ParseProxy(mapping); err != nil {
+//
+// 必须显式 Close 构造出的代理：部分 outbound（wireguard 的 workers、tailscale
+// 的全局 DNS 注册、ssh/zerotier 的文件读取）在构造期就占用资源，不能只靠
+// GC finalizer——tailscale 因全局表持有引用，finalizer 永远不会触发。
+func Validate(mapping map[string]any) (err error) {
+	// 订阅节点是不可信输入：第三方 outbound 构造器若 panic，不能让整个转换
+	// 请求或后台重建 goroutine 崩掉。把 panic 当作该节点校验失败处理。
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("节点 %q: 校验崩溃: %v", NameOf(mapping), r)
+		}
+	}()
+	proxy, err := mihomoadapter.ParseProxy(mapping)
+	if err != nil {
 		return fmt.Errorf("节点 %q: %w", NameOf(mapping), err)
+	}
+	if proxy != nil {
+		_ = proxy.Close()
 	}
 	return nil
 }
@@ -112,12 +127,16 @@ type SniffResult struct {
 // 判定顺序：明文链接 → Clash/YAML 配置 → 整体 Base64（递归识别内层）。
 // 识别失败返回 error，调用方应终止该来源（而不是带着不可辨认内容继续）。
 func Sniff(buf []byte) (SniffResult, error) {
-	b := bytes.TrimSpace(buf)
+	// UTF-8 BOM 不是空白，先剥掉再 TrimSpace；部分 Windows 编辑器/导出工具会带。
+	b := bytes.TrimSpace(bytes.TrimPrefix(buf, []byte{0xEF, 0xBB, 0xBF}))
 	if len(b) == 0 {
 		return SniffResult{}, ErrEmptySubscription
 	}
 
-	line, _, _ := strings.Cut(string(b), "\n")
+	// 形态判定只看第一条有内容意义的行：机场与转换器常在 YAML 前写注释头
+	// （SubForge 自己的产物就是「# 此配置由…」开头），把注释当首行会误判成
+	// 无法识别。空行、YAML 注释与文档分隔符都要跳过。
+	line, start := contentLine(string(b))
 	if strings.Contains(line, "://") {
 		return SniffResult{Format: FormatLinks, Decoded: b}, nil
 	}
@@ -125,7 +144,12 @@ func Sniff(buf []byte) (SniffResult, error) {
 		return SniffResult{Format: FormatClashYAML, Decoded: b}, nil
 	}
 
-	if decoded, ok := tryBase64Blob(b); ok {
+	// 注释头之后可能是整体 Base64：从第一条内容行开始试，避免注释让解码失败。
+	candidate := b
+	if start >= 0 {
+		candidate = b[start:]
+	}
+	if decoded, ok := tryBase64Blob(candidate); ok {
 		if res, err := Sniff(decoded); err == nil {
 			res.Encoded = true
 			return res, nil
@@ -242,6 +266,27 @@ func usableNode(n map[string]any) bool {
 		return false
 	}
 	return true
+}
+
+// contentLine 返回第一条可用于形态判定的行及其字节偏移：跳过空行、YAML
+// 注释、文档分隔符与 YAML 指令；没有内容行时返回 ("", -1)。偏移供 Base64
+// 候选从该行开始解码。逐行扫描而不是 strings.Split，避免对 64MB 上限的
+// 大订阅一次性分配全量行切片。
+func contentLine(s string) (string, int) {
+	for start := 0; start < len(s); {
+		end := strings.IndexByte(s[start:], '\n')
+		lineEnd, next := len(s), len(s)
+		if end >= 0 {
+			lineEnd = start + end
+			next = lineEnd + 1
+		}
+		line := strings.TrimSpace(s[start:lineEnd])
+		if line != "" && !strings.HasPrefix(line, "#") && line != "---" && !strings.HasPrefix(line, "%YAML") {
+			return line, start
+		}
+		start = next
+	}
+	return "", -1
 }
 
 func tryBase64Blob(b []byte) ([]byte, bool) {
