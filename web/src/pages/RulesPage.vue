@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { endpoints, type ProxyGroup, type RuleInput, type RuleProvider, type Suggestion } from '../api/endpoints'
+import { endpoints, type ProxyGroup, type RuleProvider, type Suggestion } from '../api/endpoints'
+import { ruleEditDraft, type EditableRule } from './rulesEdit'
 import { errorMessage } from '../composables/useAsync'
 import { notify } from '../composables/useNotify'
 import { useCrud, type CrudResource } from '../composables/useCrud'
@@ -38,7 +39,7 @@ const tabs = [
 // 服务端分页 + 服务端筛选；选择列长在表格行里，testid 契约与列顺序保持不变。
 // ---------------------------------------------------------------------------
 
-type RuleRow = RuleInput & { id?: number; group_name?: string; source?: string }
+type RuleRow = EditableRule
 
 // 来源筛选（CONTRACT-V2 §6.2）：null = 全部来源（请求不带参数），'' = 自定义，
 // 其它 = 指定 source（如 airport:PEK）。v1 的「按方案归属」模型已作废。
@@ -159,7 +160,7 @@ const rulesEmpty = computed(() => ruleTotal.value === 0 && !rulesLoading.value)
 
 // 新增/编辑弹窗
 const ruleDialog = ref(false)
-const ruleDraft = ref<RuleRow>({ rule_type: '', rule_param: '', rule_config: 0, resolve_dns: true, enabled: true })
+const ruleDraft = ref<RuleRow>({ rule_type: '', rule_param: '', rule_config: 0, resolve_dns: true, enabled: true, remark: '' })
 const editingRule = ref<RuleRow | null>(null)
 
 function blankRule(): RuleRow {
@@ -169,6 +170,7 @@ function blankRule(): RuleRow {
     rule_config: groupOptions.value.length > 0 ? groupOptions.value[0].value : 0,
     resolve_dns: true,
     enabled: true,
+    remark: '',
   }
 }
 
@@ -185,7 +187,7 @@ function openRuleCreate(): void {
 }
 
 function openRuleEdit(row: RuleRow): void {
-  ruleDraft.value = { ...row }
+  ruleDraft.value = ruleEditDraft(row)
   editingRule.value = row
   ruleDialog.value = true
 }
@@ -514,6 +516,7 @@ onMounted(() => {
               </th>
               <th style="width: 132px">类型</th>
               <th>参数</th>
+              <th style="width: 170px">备注</th>
               <th>目标分组</th>
               <th style="width: 84px">解析DNS</th>
               <th style="width: 84px">启用</th>
@@ -523,7 +526,7 @@ onMounted(() => {
           </thead>
           <tbody>
             <tr v-if="rulesLoading && rules.length === 0">
-              <td v-for="n in 8" :key="n"><span class="sf-skeleton" style="width: 60%" /></td>
+              <td v-for="n in 9" :key="n"><span class="sf-skeleton" style="width: 60%" /></td>
             </tr>
             <tr v-for="row in rules" v-else :key="row.id">
               <td>
@@ -537,6 +540,7 @@ onMounted(() => {
               </td>
               <td><span class="sf-mono" style="font-size: 12px; white-space: nowrap">{{ row.rule_type }}</span></td>
               <td><span class="sf-mono rl-param" :title="row.rule_param">{{ row.rule_param }}</span></td>
+              <td><span class="rl-remark" :title="row.remark ?? ''">{{ row.remark !== undefined && row.remark !== '' ? row.remark : '—' }}</span></td>
               <td>{{ row.group_name !== undefined && row.group_name !== '' ? row.group_name : '—' }}</td>
               <td>
                 <span class="sf-status">
@@ -576,6 +580,17 @@ onMounted(() => {
         <SfField :hint="fieldHint('rule_param')">
           <template #label><span class="sf-field__label">参数 <SfInfoTip :text="fieldHint('rule_param')" /></span></template>
           <input v-model="ruleDraft.rule_param" class="sf-input sf-input--mono" data-testid="field-text" spellcheck="false" />
+        </SfField>
+        <SfField :hint="fieldHint('remark')">
+          <template #label><span class="sf-field__label">备注 <SfInfoTip :text="fieldHint('remark')" /></span></template>
+          <textarea
+            v-model="ruleDraft.remark"
+            class="sf-input"
+            rows="2"
+            aria-label="备注"
+            data-testid="rule-remark"
+            placeholder="例如：LamHosting、JoySol、路由器自身直连"
+          />
         </SfField>
         <SfField :hint="fieldHint('rule_config')">
           <template #label><span class="sf-field__label">目标分组 <SfInfoTip :text="fieldHint('rule_config')" /></span></template>
@@ -761,6 +776,16 @@ onMounted(() => {
   /* break-word 而非 anywhere：anywhere 会把列的最小内容宽度压到两字符，表格布局下参数列被挤成竖排 */
   overflow-wrap: break-word;
   min-width: 96px;
+}
+
+.rl-remark {
+  display: block;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sf-text-faint);
+  font-size: 12px;
 }
 
 .rl-switch-row {

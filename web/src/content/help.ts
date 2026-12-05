@@ -419,6 +419,7 @@ export const FIELD_HELP: Record<string, { hint: string; example?: string }> = {
   'rule.rule_type': { hint: '规则的匹配类型。', example: 'DOMAIN-SUFFIX' },
   'rule.rule_param': { hint: '规则的匹配内容。', example: 'example.com' },
   'rule.rule_config': { hint: '匹配后使用的目标分组；选择无分组时直连。' },
+  'rule.remark': { hint: '仅用于界面识别，不写入 Clash 规则。', example: 'LamHosting' },
   'rule.resolve_dns': { hint: '是否在规则末尾附加 no-resolve。' },
   'rule.enabled': { hint: '只有已启用的规则会进入订阅输出。' },
   'token.name': { hint: '令牌名称，用于区分用途。', example: '手机' },

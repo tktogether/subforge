@@ -56,6 +56,7 @@ export interface Rule {
   enabled: boolean
   sort_order: number
   source?: string
+  remark?: string
   raw?: string
   origin_key?: string
   group_name?: string
@@ -282,6 +283,7 @@ export interface RuleInput {
   rule_config: number
   resolve_dns: boolean
   enabled: boolean
+  remark?: string
 }
 
 export interface OkResponse {
