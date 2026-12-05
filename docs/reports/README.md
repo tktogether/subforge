@@ -24,6 +24,7 @@
 | [subscription-fidelity-review-2026-11.md](subscription-fidelity-review-2026-11.md) | 订阅渲染保真与 v2rayn 目标验收（独立评审 + scoped 复审 + 生产部署） | 2026-11-29 | scoped PASS；C1/C2/I1-I5/M1 已闭环；M4/M5 为 Minor；已部署并验证，NekoBox 真机待测 |
 | [v0.8.3-release-verification.md](v0.8.3-release-verification.md) | 发布产物验证 | 2026-11-29 | 工作流成功；Release 资产与校验和可复核；GHCR `v0.8.3`/`latest` 同摘要；生产容器已切换到官方镜像并通过内核校验 |
 | [v0.8.4-release-verification.md](v0.8.4-release-verification.md) | 发布产物验证 | 2026-12-05 | 工作流成功；Release 资产与校验和可复核；GHCR `v0.8.4`/`latest` 同摘要，scratch 变体已推送；生产容器尚未升级 |
+| [v0.8.5-release-verification.md](v0.8.5-release-verification.md) | 发布产物验证 | 2026-12-05 | 工作流成功；Release 资产与校验和可复核；GHCR `v0.8.5`/`latest` 同摘要；生产已升级，OpenClash 自定义规则已迁移并通过运行时校验 |
 
 发布类报告（`vX.Y.Z-release-verification.md`）与里程碑报告的分工不同：里程碑报告回答
 "这一版整体是否可交付"，发布报告只回答"这一次发布的产物是否可用、边界在哪"。
