@@ -462,10 +462,47 @@ JSON 不支持注释，配置头无处可放，元信息只留在 HTTP 响应头
 |---|---|---|---|---|
 | K1 | proxy-group 只支持 4 种类型：`select` / `url-test` / `fallback` / `load-balance`。没有 `reject` / `direct` / `pass`，`relay` 已移除。 | `adapter/outboundgroup/parser.go:187` 的类型 switch；`-t` 报 `proxy group[4]: unsupported type: reject` | "拒绝访问"这类分组必须写成 `type: select` 套内置 `REJECT` / `REJECT-DROP` 出站 | clash.meta 渲染器默认组已按此生成；渲染期用类型白名单拦截，写非法类型直接报错 |
 | K2 | 兜底规则是 `MATCH`，**不是** `FINAL`。`FINAL,<组>` 会被判为 `rules[i] error: format invalid`。 | `rules/parser.go` 无 FINAL 分支；`rules/common/base.go:47` 里无 payload 的类型只有 `MATCH` 与 `NOT/OR/AND/SUB-RULE/DOMAIN-REGEX/PROCESS-*-REGEX` | 所有以 `FINAL` 结尾的老模板在 mihomo 下不可加载 | 默认规则用 `MATCH`；渲染期不做静默改写，待 INI/规则集层（I6）再决定是否为老模板做 FINAL→MATCH 归一 |
+| K3 | Snell v6 需要 mihomo **1.19.34+**；内嵌内核 1.19.31 只支持 v1–v5（v5 走 v4 兼容路径）。 | `adapter/outbound/snell.go` 的版本 switch；`mihomo -t` 对 v6 节点报 `snell version error: 6`，整份配置拒载 | Clash 配置里只要有 v6 节点，低于 1.19.34 的客户端（FlClash 0.8.x、多数存量内核）就加载失败 | Clash 系目标渲染前按内嵌内核裁剪：v6 等无法构造的节点跳过并逐节点告警，其余节点照常输出。节点恢复需要 **SubForge 升级内嵌内核**；使用方客户端也需 ≥1.19.34。CLI 在 `提示: 跳过/忽略` 里列出节点，订阅端点在实时路径的日志与 `X-Convert-Skipped` 头里给出计数 |
 
-K1、K2 也意味着：subconverter 的 clashmeta 模板若含 `FINAL` 或 `reject` 类型分组，
-其产物在 mihomo 下同样不可加载。M1-I8 用 subconverter 二进制对拍时按此判断，
-不要把内核自身的拒绝当成 SubForge 的转换错误。
+K1、K2、K3 也意味着：subconverter 的 clashmeta 模板若含 `FINAL`、`reject` 类型分组
+或超出内嵌内核能力的节点，其产物在 mihomo 下同样不可加载。M1-I8 用 subconverter
+二进制对拍时按此判断，不要把内核自身的拒绝当成 SubForge 的转换错误。
+
+## 客户端订阅端点（`/subscribe`）的 UA 推断
+
+`/subscribe?token=` 是直接给客户端用的订阅地址。格式选择按「最大客户端兼容」
+口径，优先级从高到低：
+
+1. query 显式 `target`（最高，永远不被覆盖）
+2. 令牌 / 方案的**非默认** `target`（管理员刻意指定，如 `sing-box` / `surge` / `v2rayn`）
+3. User-Agent 推断（`v2rayN` / `v2rayNG` / `SagerNet` / `Nekoray` / `hiddify` → `v2rayn`，`Surge` → `surge`，`Loon` → `loon` 等）
+4. 令牌 / 方案里显式写的 `clash.meta`（UA 未命中时回退）
+5. 默认 `clash.meta`
+
+令牌/方案里的 `clash.meta` 及其格式等价别名（`clash` / `mihomo` / `yaml` /
+`clashmeta` / `clashr`）通常只是控制台的默认值，因此允许 UA 覆盖：同一个
+令牌既给 FlClash（含 `Clash` 的 UA → `clash.meta`）又给 v2rayNG（→ `v2rayn`）
+时，两边都能拿到正确格式。令牌写的是默认值时继续下探方案的非默认 target；
+只有令牌/方案真正写了非默认 target（`sing-box` / `surge` / `v2rayn` 等）才视为
+管理员刻意指定，UA 不覆盖——那种情况下需要给 v2rayNG 单独建一个 `v2rayn`
+令牌，或在订阅 URL 后加 `&target=v2rayn`。
+
+推断结果必须能被渲染器注册表实现，否则回落到默认 `clash.meta`（Stash、
+mihomo-party 等没有对应渲染器的 UA 不会把订阅打成 501；Quantumult X →
+`quanx`，Quantumult → `quan`，Shadowrocket → `quantumult`）。UA 命中后按
+「客户端明确要这个格式」处理，与 `/sub` 同口径，会压过模板的
+`[common] target`。
+
+预生成产物记录实际渲染的 target（模板链合并后的生效值）。请求带显式目标
+（query/令牌/方案/UA）时，只有产物 target 与请求 target 一致才命中；例如
+v2rayNG → `v2rayn` 不会拿到 `clash.meta` 的产物，FlClash 也不会拿到模板
+`target=v2rayn` 的 base64 列表。UA 推断出目标的请求不回填产物——产物只有
+一份，覆盖它会让另一种格式的客户端拿到错内容；后台重建器仍按令牌默认目标
+维护产物。
+
+`/subscribe` 的跳过/降级计数通过 `X-Convert-Skipped` 响应头返回，但只在
+实时编译路径可见（产物命中路径没有本次编译结果）。
+
 ---
 
 ## sub-web 前端兼容（`CareyWang/sub-web`）

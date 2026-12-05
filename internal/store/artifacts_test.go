@@ -59,6 +59,7 @@ func TestSubArtifact_CRUD(t *testing.T) {
 	in := SubArtifact{
 		Token:       "tok1",
 		ProfileID:   7,
+		Target:      "clash.meta",
 		Version:     2,
 		Body:        []byte("proxies: [a, b]"),
 		ETag:        `"v2"`,
@@ -75,7 +76,7 @@ func TestSubArtifact_CRUD(t *testing.T) {
 	if out == nil {
 		t.Fatal("Save 后 GetSubArtifact = nil，期望有值")
 	}
-	if out.Token != in.Token || out.ProfileID != in.ProfileID || out.Version != in.Version {
+	if out.Token != in.Token || out.ProfileID != in.ProfileID || out.Target != in.Target || out.Version != in.Version {
 		t.Fatalf("GetSubArtifact 字段不符: %+v", out)
 	}
 	if string(out.Body) != string(in.Body) {

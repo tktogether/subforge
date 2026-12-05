@@ -25,6 +25,9 @@ var uaRules = []uaRule{
 	{"Surge", "surge"},
 	{"Loon", "loon"},
 	{"Stash", "stash"},
+	// Quantumult X 必须排在 Quantumult 前面：QX 的 UA 同时包含 "Quantumult"，
+	// 先命中 classic 会把 QX 客户端回成 quan 格式。
+	{"Quantumult X", "quantumultx"},
 	{"Quantumult", "quantumult"},
 	{"Shadowrocket", "quantumult"},
 	{"sing-box", "sing-box"},
@@ -57,4 +60,19 @@ func guessTargetWithMatch(userAgent string) (string, bool) {
 func guessTarget(userAgent string) string {
 	target, _ := guessTargetWithMatch(userAgent)
 	return target
+}
+
+// supportsTarget 报告渲染器注册表是否实现了该 target。
+//
+// UA 推断只应落到真实可用的目标上：像 Stash、mihomo-party 这些 UA 能识别
+// 出客户端，但 SubForge 并没有对应渲染器；若直接采用会在订阅端点上回 501，
+// 客户端只会看到"订阅失败"。这类 UA 继续走默认回落链更稳妥。Quantumult X /
+// Quantumult / Shadowrocket 都有对应渲染器（quanx / quan / quantumult），
+// 不在此列。
+func (s *Server) supportsTarget(target string) bool {
+	if s == nil || s.engine == nil || s.engine.RendererFor == nil {
+		return false
+	}
+	_, err := s.engine.RendererFor(target)
+	return err == nil
 }

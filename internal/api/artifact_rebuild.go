@@ -204,7 +204,7 @@ func (s *Server) rebuildOneToken(ctx context.Context, cur int64, subTok subforge
 	token := subTok.Token
 	// 构建前段：与 /subscribe 同一条逻辑（调用方已保证 subManager 非 nil）。
 	// cleanup 关闭自建节点临时目录，临时文件要活到引擎跑完，先于任何返回 defer。
-	b, cleanup, status, err := s.buildSubscription(ctx, token, url.Values{})
+	b, cleanup, status, err := s.buildSubscription(ctx, token, "", url.Values{})
 	defer cleanup()
 	if status != 0 {
 		s.logger.Printf("[subscribe] 后台重建令牌 “%s” 构建失败（status=%d）: %v，删除旧产物",
@@ -244,10 +244,16 @@ func (s *Server) rebuildOneToken(ctx context.Context, cur int64, subTok subforge
 		}
 		return
 	}
+	// 与实时路径一致：跳过/降级项必须留痕，否则产物少了节点没人发现。
+	if len(result.Warnings) > 0 {
+		s.logger.Printf("[subscribe] 后台重建令牌 “%s” 跳过/降级(%d): %s",
+			dash(subTok.Name), len(result.Warnings), strings.Join(result.Warnings, " | "))
+	}
 
 	art := store.SubArtifact{
 		Token:     token,
 		ProfileID: subTok.ProfileID,
+		Target:    result.Target,
 		Version:   cur,
 		Body:      result.Body,
 		ETag:      computeBodyETag(result.Body),

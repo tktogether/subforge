@@ -18,8 +18,12 @@ const ArtifactVersionConfigKey = "subscribe.artifact_version"
 
 // SubArtifact 是 sub_artifacts 表的一行：某个令牌的预生成订阅产物。
 type SubArtifact struct {
-	Token       string    `json:"token"`
-	ProfileID   int64     `json:"profile_id"`
+	Token     string `json:"token"`
+	ProfileID int64  `json:"profile_id"`
+	// Target 是该产物实际渲染的 target（模板合并后的生效值，空 target 归一为
+	// clash.meta）。UA 推断出不同目标时据此判断能否命中，避免把 v2rayN 的
+	// base64 产物回给 FlClash，或反过来。
+	Target      string    `json:"target"`
 	Version     int64     `json:"version"`
 	Body        []byte    `json:"body"`
 	ETag        string    `json:"etag"`
@@ -85,8 +89,8 @@ func (d *DB) GetSubArtifact(ctx context.Context, token string) (*SubArtifact, er
 		genSec int64
 	)
 	err := d.db.QueryRowContext(ctx,
-		"SELECT token, profile_id, version, body, etag, generated_at FROM sub_artifacts WHERE token = ?", token).
-		Scan(&a.Token, &a.ProfileID, &a.Version, &a.Body, &a.ETag, &genSec)
+		"SELECT token, profile_id, target, version, body, etag, generated_at FROM sub_artifacts WHERE token = ?", token).
+		Scan(&a.Token, &a.ProfileID, &a.Target, &a.Version, &a.Body, &a.ETag, &genSec)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -106,11 +110,11 @@ func (d *DB) SaveSubArtifact(ctx context.Context, a SubArtifact) error {
 		genSec = time.Now().Unix()
 	}
 	_, err := d.db.ExecContext(ctx,
-		"INSERT INTO sub_artifacts (token, profile_id, version, body, etag, generated_at) VALUES (?, ?, ?, ?, ?, ?) "+
-			"ON CONFLICT(token) DO UPDATE SET profile_id = excluded.profile_id, version = excluded.version, "+
+		"INSERT INTO sub_artifacts (token, profile_id, target, version, body, etag, generated_at) VALUES (?, ?, ?, ?, ?, ?, ?) "+
+			"ON CONFLICT(token) DO UPDATE SET profile_id = excluded.profile_id, target = excluded.target, version = excluded.version, "+
 			"body = excluded.body, etag = excluded.etag, generated_at = excluded.generated_at "+
 			"WHERE excluded.version >= sub_artifacts.version",
-		a.Token, a.ProfileID, a.Version, a.Body, a.ETag, genSec)
+		a.Token, a.ProfileID, a.Target, a.Version, a.Body, a.ETag, genSec)
 	return err
 }
 

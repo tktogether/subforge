@@ -195,7 +195,7 @@ func TestBuildSubscriptionDefaultCombo(t *testing.T) {
 		if err != nil {
 			t.Fatalf("解析 query %q: %v", tc.query, err)
 		}
-		b, cleanup, status, err := srv.buildSubscription(ctx, "sub-token-1", q)
+		b, cleanup, status, err := srv.buildSubscription(ctx, "sub-token-1", "", q)
 		defer cleanup()
 		if status != 0 || err != nil {
 			t.Fatalf("query=%q status=%d err=%v", tc.query, status, err)

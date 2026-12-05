@@ -880,6 +880,11 @@ func migrate(db *sql.DB) error {
 			return fmt.Errorf("迁移 sub_tokens.%s: %w", c.col, err)
 		}
 	}
+	// sub_artifacts.target：老库补列，记录产物实际渲染的 target；空串是历史行，
+	// 命中时按「目标未知」保守处理（UA 推断出目标时重新实时编译并回填）。
+	if err := addColumnIfMissing(db, "sub_artifacts", "target", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("迁移 sub_artifacts.target: %w", err)
+	}
 	// airports 的流量元数据列：老库用 ALTER 幂等补齐。
 	// 不改上面的 CREATE TABLE，保证「新库/老库走同一条加列路径」，
 	// 列定义只有一处事实源。

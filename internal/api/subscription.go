@@ -945,6 +945,10 @@ type subBuild struct {
 	// exclude 五个参数（空串/未出现都算空，按 TrimSpace / splitListQuery 语义判定）。
 	// 仅作标记供产物预生成路径判断，不影响本次响应。
 	DefaultCombo bool
+	// TargetFromUA 报告 target 是否来自 UA 推断。
+	// UA 推断出目标时本次请求绕过惰性回填：产物按令牌/方案/模板链构建，
+	// 不能确定与客户端实际请求的格式一致，覆盖它会让另一个客户端拿到错格式。
+	TargetFromUA bool
 	// Params 组装完成的转换参数，直接交给引擎执行。
 	Params convert.Params
 	// UsedAirports 本次参与构建的机场（已按启用与方案过滤），供失败策略与流量头使用。
@@ -962,7 +966,7 @@ type subBuild struct {
 // 跑完（engine.Run 读取 File 来源）为止，因此调用方必须 defer cleanup，而不是
 // 在 buildSubscription 返回时立刻清理。cleanup 恒非 nil（无临时目录时空操作），
 // 调用方可以无条件 defer。
-func (s *Server) buildSubscription(ctx context.Context, token string, query url.Values) (b *subBuild, cleanup func(), status int, err error) {
+func (s *Server) buildSubscription(ctx context.Context, token, userAgent string, query url.Values) (b *subBuild, cleanup func(), status int, err error) {
 	m := s.subManager
 	// 无自建节点时没有东西要清理；真正创建了临时目录后才替换成清理闭包。
 	cleanup = func() {}
@@ -1003,15 +1007,44 @@ func (s *Server) buildSubscription(ctx context.Context, token string, query url.
 		len(splitListQuery(query.Get("include"))) == 0 &&
 		len(splitListQuery(query.Get("exclude"))) == 0
 
-	// 五个定制字段的取值优先级：query 显式参数 > 令牌字段 > 原回落链。
-	// 令牌字段为空串（未定制）时逐字节等价于改动前的行为。
-	// targetSpecified 区分「显式指定」与「服务端默认」：默认值不能覆盖模板的 target。
+	// target 的取值优先级（最大客户端兼容口径）：
+	//   1. query 显式 target（最高，绝不覆盖）
+	//   2. 令牌/方案的**非默认** target（管理员刻意指定，如 sing-box/surge/v2rayn）
+	//   3. UA 推断（仅当未配置 target，或配置的是默认 clash.meta）
+	//   4. 令牌/方案显式写的 clash.meta（UA 未命中时回退）
+	//   5. 默认 clash.meta
+	// 令牌/方案里的 clash.meta 通常只是 UI 的“默认”值；若把它当成硬指定，
+	// v2rayNG 这类同一令牌下使用分享链接订阅的客户端就永远拿不到 v2rayn。
+	// 非默认 target 仍视为管理员刻意指定，UA 不覆盖。
 	target := strings.TrimSpace(query.Get("target"))
+	targetFromUA := false
 	if target == "" {
-		target = strings.TrimSpace(subTok.Target)
-	}
-	if target == "" && profile != nil {
-		target = strings.TrimSpace(profile.Target)
+		configured := strings.TrimSpace(subTok.Target)
+		// 令牌写的是默认值的各种别名（clash/mihomo/yaml/clashmeta/clashr）时，
+		// 视同未指定，继续下探方案的非默认 target；令牌写了非默认 target 才停。
+		if configured != "" && isDefaultArtifactTarget(configured) && profile != nil {
+			if pt := strings.TrimSpace(profile.Target); pt != "" && !isDefaultArtifactTarget(pt) {
+				configured = pt
+			}
+		}
+		if configured == "" && profile != nil {
+			configured = strings.TrimSpace(profile.Target)
+		}
+		if configured != "" && !isDefaultArtifactTarget(configured) {
+			target = configured
+		} else if uaTarget, matched := guessTargetWithMatch(userAgent); matched {
+			targetFromUA = true
+			if s.supportsTarget(uaTarget) {
+				target = uaTarget
+			} else {
+				// 识别出客户端但没有专属渲染器（Stash、mihomo-party 等）：
+				// 通用 Clash 配置是兼容面最广的回落，也避免被模板 target
+				// （可能是 v2rayn/sing-box）带偏。
+				target = defaultTarget
+			}
+		} else if configured != "" {
+			target = configured
+		}
 	}
 	targetSpecified := target != ""
 	if target == "" {
@@ -1268,6 +1301,7 @@ func (s *Server) buildSubscription(ctx context.Context, token string, query url.
 	return &subBuild{
 		Name:         subscriptionName,
 		DefaultCombo: defaultCombo,
+		TargetFromUA: targetFromUA,
 		Params:       params,
 		UsedAirports: usedAirports,
 	}, cleanup, 0, nil
@@ -1425,9 +1459,10 @@ func (s *Server) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 	// 可接受）。版本号读失败按关闭处理，静默走实时路径。
 	cur, curErr := m.ArtifactVersion(ctx)
 
-	// 构建前段：令牌查找 → 方案校验 → 参数归并 → 来源/分组/规则收集 → Params 组装。
-	// cleanup 关闭自建节点临时目录，临时文件要活到引擎跑完，因此先于任何错误返回 defer。
-	b, cleanup, status, err := s.buildSubscription(ctx, token, r.URL.Query())
+	// 构建前段：令牌查找 → 方案校验 → 参数归并（含 UA 推断 target）→ 来源/分组/规则
+	// 收集 → Params 组装。cleanup 关闭自建节点临时目录，临时文件要活到引擎跑完，
+	// 因此先于任何错误返回 defer。
+	b, cleanup, status, err := s.buildSubscription(ctx, token, r.UserAgent(), r.URL.Query())
 	defer cleanup()
 	if status != 0 {
 		s.writeAPIError(w, r, status, err)
@@ -1442,7 +1477,9 @@ func (s *Server) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 	// 回 304（不带 body）。
 	artifactsOn := curErr == nil && b.DefaultCombo && m.ArtifactsEnabled(ctx)
 	if artifactsOn {
-		if art, aerr := m.GetSubArtifact(ctx, token); aerr == nil && art != nil && art.Version == cur {
+		if art, aerr := m.GetSubArtifact(ctx, token); aerr == nil && art != nil && art.Version == cur && artifactMatchesTarget(art, b) {
+			// 命中路径没有本次编译结果，只能回填产物记录的 target；节点数未知。
+			w.Header().Set("X-Convert-Format", canonicalArtifactTarget(art.Target))
 			s.setSubscribeHeaders(w, ctx, b)
 			etag := art.ETag
 			w.Header().Set("ETag", etag)
@@ -1471,6 +1508,12 @@ func (s *Server) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 			dash(chimw.GetReqID(r.Context())), len(result.Failures),
 			strings.Join(result.Failures, " | "))
 	}
+	// 跳过/降级告警不能静默：内核兼容性裁剪、分享链接无法序列化等都在这里。
+	if len(result.Warnings) > 0 {
+		s.logger.Printf("rid=%s /subscribe 跳过/降级(%d): %s",
+			dash(chimw.GetReqID(r.Context())), len(result.Warnings),
+			strings.Join(result.Warnings, " | "))
+	}
 	if result.FinalGroup != nil {
 		s.logger.Printf("rid=%s 统一最终选择组: %s（来源最终组 %d 个，改写规则 %d 条，分组 %d→%d）",
 			dash(chimw.GetReqID(r.Context())), result.FinalGroup.UnifiedName,
@@ -1489,14 +1532,25 @@ func (s *Server) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 
 	// 惰性回填：200 等价结果 + 默认组合 + 开关开启时，把本次实时编译的原始 body
 	// 按 cur（buildSubscription 之前读到的版本号）落库，后续同版本拉取直接命中。
+	// UA 推断出目标的请求不回填：产物只有一份，覆盖它会让另一个目标格式的客户端
+	// 拿到错格式；这类请求交给后台重建器按令牌默认目标生成产物。
 	// 落库成败不影响响应的 ETag：内容指纹只依赖剥离易变行后的 body，同输入重新
 	// 编译必得相同指纹，保存失败只损失一次命中加速，缓存语义不受影响。
-	if artifactsOn {
-		s.backfillSubArtifact(ctx, m, token, cur, result.Body)
+	if artifactsOn && !b.TargetFromUA {
+		s.backfillSubArtifact(ctx, m, token, cur, result.Body, result.Target)
 	}
 
+	// 请求日志与客户端排障都需要的产物摘要：实时路径有完整编译结果。
+	w.Header().Set("X-Convert-Format", result.Format)
+	w.Header().Set("X-Node-Count", strconv.Itoa(result.Nodes))
 	// 流量余额透传 + 展示名/下载名响应头：实时路径与命中路径共用同一组现算逻辑。
 	s.setSubscribeHeaders(w, ctx, b)
+	// 跳过/降级计数同 /sub 的 X-Convert-Skipped：条目文字可能含 emoji/超长内容，
+	// 响应头只放计数，明细已在上面写日志。产物命中路径没有本次编译结果，
+	// 只保证实时路径可见。
+	if len(result.Warnings) > 0 {
+		w.Header().Set("X-Convert-Skipped", fmt.Sprintf("%d", len(result.Warnings)))
+	}
 	// 内容指纹 ETag 对所有 200 等价响应（默认与非默认组合）都成立：同输入重编译
 	// 剥离易变行后逐字节一致，304 不会掩盖内容变化；内容漂移时指纹随之变化，
 	// 条件客户端拿到 200 新正文。If-None-Match 命中回 304（响应头已设，无 body）。

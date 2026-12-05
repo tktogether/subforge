@@ -1097,7 +1097,7 @@ func TestGuessTarget(t *testing.T) {
 		"Surge 6.2":        "surge",
 		"Loon 2.2":         "loon",
 		"Stash 2.9":        "stash",
-		"Quantumult X 2.2": "quantumult",
+		"Quantumult X 2.2": "quantumultx",
 		"Shadowrocket 2.2": "quantumult",
 		"sing-box 1.11":    "sing-box",
 		"v2rayN 6.48":      "v2rayn",

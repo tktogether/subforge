@@ -20,7 +20,49 @@ import (
 	"github.com/tktogether/subforge/internal/store"
 )
 
-// TestArtifactsEnabledDefaults 覆盖开关判断：未配置默认开，mode 关或刷新间隔 0 都禁用。
+// TestSyncArtifactBuildBumpsOnChange 二进制构建标识变化时推进产物版本号：
+// 同标识重复启动不 bump，标识变化 bump 一次，空标识不参与。
+func TestSyncArtifactBuildBumpsOnChange(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(t)
+
+	changed, err := m.SyncArtifactBuild(ctx, "v1|abc|2026-12-05")
+	if err != nil || !changed {
+		t.Fatalf("首次写入 changed=%v err=%v", changed, err)
+	}
+	v1, err := m.ArtifactVersion(ctx)
+	if err != nil {
+		t.Fatalf("读版本号: %v", err)
+	}
+
+	changed, err = m.SyncArtifactBuild(ctx, "v1|abc|2026-12-05")
+	if err != nil || changed {
+		t.Fatalf("同标识不应 bump: changed=%v err=%v", changed, err)
+	}
+	v2, _ := m.ArtifactVersion(ctx)
+	if v2 != v1 {
+		t.Fatalf("同标识版本号变化: %d -> %d", v1, v2)
+	}
+
+	changed, err = m.SyncArtifactBuild(ctx, "v2|def|2026-12-06")
+	if err != nil || !changed {
+		t.Fatalf("标识变化应 bump: changed=%v err=%v", changed, err)
+	}
+	v3, _ := m.ArtifactVersion(ctx)
+	if v3 <= v2 {
+		t.Fatalf("标识变化后版本号未推进: %d -> %d", v2, v3)
+	}
+
+	changed, err = m.SyncArtifactBuild(ctx, "  ")
+	if err != nil || changed {
+		t.Fatalf("空标识不应参与: changed=%v err=%v", changed, err)
+	}
+	v4, _ := m.ArtifactVersion(ctx)
+	if v4 != v3 {
+		t.Fatalf("空标识版本号变化: %d -> %d", v3, v4)
+	}
+}
+
 func TestArtifactsEnabledDefaults(t *testing.T) {
 	ctx := context.Background()
 	m := newTestManager(t)

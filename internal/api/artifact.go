@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/tktogether/subforge/internal/convert"
+	"github.com/tktogether/subforge/internal/render"
 	"github.com/tktogether/subforge/internal/store"
 	"github.com/tktogether/subforge/internal/subforge"
 	"github.com/tktogether/subforge/internal/traffic"
@@ -122,6 +123,9 @@ func requiredFailedSources(usedAirports []subforge.Airport, result convert.Resul
 // setSubscribeHeaders 写 /subscribe 的公共响应头：流量余额透传、展示名与下载
 // 文件名。实时路径与产物命中路径共用，保证两条路径的响应头完全一致。
 func (s *Server) setSubscribeHeaders(w http.ResponseWriter, ctx context.Context, b *subBuild) {
+	// 内容依赖客户端 UA（UA 推断 target），共享缓存必须按 UA 分桶。
+	// 当前全局 Cache-Control: no-store 已基本屏蔽缓存，这里是防御性声明。
+	w.Header().Add("Vary", "User-Agent")
 	if header := s.trafficHeaderValue(ctx, b.UsedAirports); header != "" {
 		w.Header().Set("Subscription-Userinfo", header)
 	}
@@ -129,14 +133,73 @@ func (s *Server) setSubscribeHeaders(w http.ResponseWriter, ctx context.Context,
 	w.Header().Set("Content-Disposition", subscriptionContentDisposition(b.Name))
 }
 
+// artifactMatchesTarget 判断预生成产物是否可用于本次请求。
+//
+// 请求没有显式目标时（模板/默认链决定），产物与实时路径走同一条链，版本号已经
+// 守卫了输入变化，直接命中即可。请求有显式目标（query/令牌/方案/UA）时，产物
+// 记录的 target 必须与本次请求一致：v2rayN 请求不能拿到 clash.meta 的产物，
+// FlClash 也不能拿到模板 target=v2rayn 的 base64 列表。
+// 历史产物没有 target 列（空串）：只在请求目标是默认 clash.meta 时保守命中。
+func artifactMatchesTarget(art *store.SubArtifact, b *subBuild) bool {
+	if art == nil {
+		return false
+	}
+	if !b.Params.TargetSpecified {
+		return true
+	}
+	req := canonicalArtifactTarget(b.Params.Target)
+	stored := canonicalArtifactTarget(art.Target)
+	if strings.TrimSpace(art.Target) == "" {
+		// 历史行没有 target，无法判断它究竟是模板链的哪种格式。只有「服务端显式
+		// 指定了默认格式」这种最保守的情形允许命中；UA 推断出的目标一律实时编译，
+		// 避免把旧版按模板 target=v2rayn 构建的 base64 当成 YAML 回给 FlClash。
+		return !b.TargetFromUA && req == "clash.meta"
+	}
+	return stored == req
+}
+
+// isDefaultArtifactTarget 报告 target 是否等价于默认 Clash YAML（含别名）。
+func isDefaultArtifactTarget(target string) bool {
+	return strings.TrimSpace(target) != "" && canonicalArtifactTarget(target) == "clash.meta"
+}
+
+// canonicalArtifactTarget 把同一渲染格式的不同 target 写法归一，供产物比对。
+// 只归一「格式等价」的别名：v2ray 与 v2rayn 都落到 mixed 渲染器但协议收窄不同，
+// 不能合并；ss 与 v2ray 同理。归一化失败于保守方向（不同写法视为不同目标），
+// 最坏结果是一次实时编译，不会返回错格式。
+func canonicalArtifactTarget(target string) string {
+	t := strings.ToLower(strings.TrimSpace(target))
+	if t == "" {
+		return "clash.meta"
+	}
+	if render.IsClashYAMLTarget(t) {
+		return "clash.meta"
+	}
+	if render.IsClashJSONTarget(t) {
+		return "clash.meta.json"
+	}
+	if render.IsSingboxTarget(t) {
+		return "sing-box"
+	}
+	if canonical, ok := render.LineFormRenderer(t); ok {
+		return canonical
+	}
+	switch t {
+	case "sub", "subscription":
+		return "list"
+	}
+	return t
+}
+
 // backfillSubArtifact 惰性回填：把本次实时编译的原始 body（含时间戳行）按当前
 // 版本号 cur 落 sub_artifacts 表，供后续同版本拉取直接命中。只应在 200 等价结果
-// （engine.Run 成功且 requiredFailedSources 为空）且默认组合时调用；Version 取
-// buildSubscription 之前读到的 cur，保存的版本守卫会丢弃并发的过期渲染结果。
+// （engine.Run 成功且 requiredFailedSources 为空）、默认组合、且 target 不来自
+// UA 推断时调用；Version 取 buildSubscription 之前读到的 cur，保存的版本守卫会
+// 丢弃并发的过期渲染结果。
 // 落库的 ETag 是 computeBodyETag(body)——与响应头同一个内容指纹，落库成败不
 // 影响响应带 ETag 的正确性（同输入重编译必得同 strip-hash）。写失败只记日志
 // 不阻断响应：缓存只是加速，最迟下个请求重新回填自愈。
-func (s *Server) backfillSubArtifact(ctx context.Context, m *subforge.Manager, token string, cur int64, body []byte) {
+func (s *Server) backfillSubArtifact(ctx context.Context, m *subforge.Manager, token string, cur int64, body []byte, target string) {
 	// ProfileID 取令牌绑定的方案：buildSubscription 不透出方案内部状态，
 	// 这里按令牌补读一次（读失败视为未绑定，产物照存，只丢归属信息）。
 	var profileID int64
@@ -146,6 +209,7 @@ func (s *Server) backfillSubArtifact(ctx context.Context, m *subforge.Manager, t
 	art := store.SubArtifact{
 		Token:     token,
 		ProfileID: profileID,
+		Target:    target,
 		Version:   cur,
 		Body:      body,
 		ETag:      computeBodyETag(body),

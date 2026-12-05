@@ -103,6 +103,32 @@ const serveUsage = `subforge serve - 启动 HTTP 订阅服务
   /debug/pprof/*    性能分析（仅启动时 -pprof 开启后可用）
 `
 
+// artifactBuildID 生成订阅产物的构建标识：官方构建用 Version/Commit/Date。
+// 任意一项是默认哨兵都说明构建信息不完整（本地 go build、只传了部分
+// build-arg 的镜像），此时追加 fallback 区分二进制；同一二进制重启不变，
+// 重新编译后 mtime 变化，产物随之失效。
+func artifactBuildID(version, commit, date, fallback string) string {
+	id := strings.Join([]string{version, commit, date}, "|")
+	if version == "dev" || commit == "none" || date == "unknown" {
+		id = id + "|" + fallback
+	}
+	return id
+}
+
+// executableStamp 用可执行文件的 mtime 作为不完整构建的区分标识。
+// 读取失败时退回当前纳秒：宁可多失效一次，也不能漏掉新二进制。
+func executableStamp() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Sprintf("start=%d", time.Now().UnixNano())
+	}
+	st, err := os.Stat(exe)
+	if err != nil {
+		return fmt.Sprintf("start=%d", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("mtime=%d", st.ModTime().UnixNano())
+}
+
 func cmdServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	var (
@@ -210,6 +236,17 @@ func cmdServe(args []string) error {
 		mgr.SetOutboundClientFor(provider.Client)
 		srv.SetSubManager(mgr)
 		fmt.Fprintf(os.Stderr, "订阅管理已启用: %s\n", dataDir)
+
+		// 二进制升级可能改变渲染结果（例如新增内核兼容性裁剪），但输入数据与
+		// 产物版本号都不变；不主动推进版本，旧产物会继续命中到刷新间隔到期。
+		// 官方构建的 Version/Commit/Date 每次发布都不同；源码构建或未传 ldflags
+		// 的镜像固定是 dev/none/unknown，追加本次启动时间戳，保证重建后一定失效。
+		buildID := artifactBuildID(buildinfo.Version, buildinfo.Commit, buildinfo.Date, executableStamp())
+		if changed, berr := mgr.SyncArtifactBuild(context.Background(), buildID); berr != nil {
+			log.Printf("[serve] 同步产物构建标识失败（惰性重建会自愈）: %v", berr)
+		} else if changed {
+			log.Printf("[serve] 构建标识变化，已推进订阅产物版本号，预生成产物将按新代码重建")
+		}
 
 		// Rule-Bot 建议队列：空队列，生产运行下由调度器/手动触发填充。
 		q := rulebot.NewPendingQueue()

@@ -17,6 +17,42 @@ import (
 // ArtifactModeKey 是订阅产物缓存的开关设置：未配置 = 默认开。
 const ArtifactModeKey = "subscribe.artifact_mode"
 
+// ArtifactBuildKey 记录最近一次推进产物版本号的二进制构建标识。
+const ArtifactBuildKey = "subscribe.artifact_build"
+
+// SyncArtifactBuild 在二进制构建标识变化时推进产物版本号。
+//
+// 预生成产物是「渲染语义 + 输入」的缓存：升级二进制可能改变输出（例如新增
+// 内核兼容性裁剪），但输入数据没变、版本号也不会因部署而变，旧产物会被继续
+// 命中，直到刷新间隔到期。启动时比较构建标识并 bump，让新语义立即生效。
+// 返回是否发生了推进；空标识不参与比较。
+func (m *Manager) SyncArtifactBuild(ctx context.Context, buildID string) (bool, error) {
+	id := strings.TrimSpace(buildID)
+	if id == "" {
+		return false, nil
+	}
+	prev, err := m.GetConfig(ctx, ArtifactBuildKey)
+	if err != nil {
+		return false, err
+	}
+	if strings.TrimSpace(prev) == id {
+		return false, nil
+	}
+	// 先 bump 再落构建标识：bump 失败时旧标识保留，下次启动会重试；反过来先写
+	// 标识则会因为「已记录」永久跳过这次失效。键写失败只会导致下次重复 bump，
+	// 代价是一次多余重建，方向是安全的。
+	if err := m.BumpArtifactVersion(ctx); err != nil {
+		return false, err
+	}
+	if _, err := m.DB().Raw().ExecContext(ctx,
+		"INSERT INTO config (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "+
+			"ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
+		ArtifactBuildKey, id); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // --- Manager 门面：透传 store 原语 ---
 
 // ArtifactVersion 返回订阅产物全局版本号（透传 store；从未 bump 返回 0）。

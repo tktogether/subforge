@@ -188,3 +188,21 @@ func TestWatchConfigNilOnReload(t *testing.T) {
 	// 首拍回调会走到 onReload 判断处；为 nil 时不得 panic。
 	watchConfig(ctx, path, config.Settings{}, snap, nil)
 }
+
+// TestArtifactBuildID 锁定构建标识口径：官方构建只由版本/提交/构建时间决定，
+// 源码构建（dev/none）用可执行文件时间戳区分——同一二进制稳定，重建后变化。
+func TestArtifactBuildID(t *testing.T) {
+	a := artifactBuildID("dev", "none", "unknown", "start=1")
+	b := artifactBuildID("dev", "none", "unknown", "start=2")
+	if a == b {
+		t.Fatalf("源码构建的不同二进制标识不应相同: %q", a)
+	}
+	if again := artifactBuildID("dev", "none", "unknown", "start=1"); again != a {
+		t.Fatalf("同一源码二进制的标识应稳定: %q vs %q", again, a)
+	}
+	c := artifactBuildID("v0.8.4", "abc123", "2026-12-05", "start=1")
+	d := artifactBuildID("v0.8.4", "abc123", "2026-12-05", "start=2")
+	if c != d {
+		t.Fatalf("同一官方构建的标识应稳定: %q vs %q", c, d)
+	}
+}
