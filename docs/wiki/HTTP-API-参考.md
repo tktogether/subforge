@@ -301,13 +301,13 @@ curl -X POST "http://127.0.0.1:25500/api/convert" \
 | 方法 | 路径 | 请求 | 响应 |
 | --- | --- | --- | --- |
 | GET | `/api/rules` | — | `{"rules":[...]}`，每项额外带 `group_name` |
-| POST | `/api/rules` | `rule_type`、`rule_param`、`rule_config`、`resolve_dns`、`enabled` | 201 `{"rule":{...}}` |
+| POST | `/api/rules` | `rule_type`、`rule_param`、`rule_config`、`resolve_dns`、`enabled`；可选 `remark`（≤500 字） | 201 `{"rule":{...}}` |
 | POST | `/api/rules/bulk` | `ids` 或 `source` 二选一，`enabled` | `{"updated":N}` |
-| GET、PUT、DELETE | `/api/rules/{id}` | PUT 同 POST | `{"rule":{...}}` 或 `{"ok":true}` |
+| GET、PUT、DELETE | `/api/rules/{id}` | PUT 同 POST；`remark` 省略时保持原值，空串清空 | `{"rule":{...}}` 或 `{"ok":true}` |
 | GET | `/api/rule-providers` | 可选 `?source=`、`?enabled=1\|0` | `{"rule_providers":[...]}` |
 | PUT | `/api/rule-providers/{id}/enabled` | `{"enabled":true}` | `{"ok":true}` |
 
-`rule_config` 是目标代理分组的整数 ID，取 0 或指向不存在的分组时，该规则在订阅产物中的目标为 `DIRECT`（`internal/api/subscription.go:676-698`）。`resolve_dns` 为真时，渲染出的规则行会追加 `no-resolve`。列表接口返回的 `group_name` 由 `rule_config` 映射得到，映射不上时为空字符串（`internal/api/subscription.go:243-273`）。
+`rule_config` 是目标代理分组的整数 ID，取 0 或指向不存在的分组时，该规则在订阅产物中的目标为 `DIRECT`（`internal/api/subscription.go`）。`resolve_dns` 为真时，渲染出的规则行会追加 `no-resolve`。列表接口返回的 `group_name` 由 `rule_config` 映射得到，映射不上时为空字符串（`internal/api/subscription.go`）。`remark` 仅用于界面识别，不参与规则渲染；列表搜索会同时匹配类型、参数、来源、备注与分组名。
 
 `/api/rules/bulk` 的 `ids` 与 `source` 必须且只能给出一个，否则返回 400 `必须给出 ids 或 source` 或 `ids 与 source 不能同时给出`（`internal/api/rules_bulk.go:11-71`）。`PUT /api/rule-providers/{id}/enabled` 的请求体必须是 `{"enabled":true}` 或 `{"enabled":false}`，否则返回 400。
 
