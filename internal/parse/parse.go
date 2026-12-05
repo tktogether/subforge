@@ -11,8 +11,10 @@ package parse
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	mihomoadapter "github.com/metacubex/mihomo/adapter"
@@ -28,15 +30,168 @@ var ErrEmptySubscription = errors.New("订阅中未解析出任何节点")
 // 支持的协议由内核 common/convert 决定：vmess / vless(含 reality) / hysteria / hysteria2 /
 // tuic / trojan / ss / ssr / socks(5) / http(s) / anytls / mierus。
 func ConvertSubscription(buf []byte) ([]map[string]any, error) {
-	nodes, err := convert.ConvertsV2Ray(buf)
+	nodes, err := convert.ConvertsV2Ray(prepareLinkNames(buf))
 	if err != nil {
 		return nil, fmt.Errorf("解析订阅内容: %w", err)
 	}
 	if len(nodes) == 0 {
 		return nil, ErrEmptySubscription
 	}
+	clearUnnamedMarkers(nodes)
 	normalizeObfsNone(nodes)
-	return nodes, nil
+	return ensureNodeNames(nodes), nil
+}
+
+// ensureNodeNames 在解析边界补齐缺失的节点名。
+//
+// 空名会让 Clash 客户端与 provider 同步脚本把整份配置判为 proxy without name；
+// 兜底名在进入管线前就落地，机场名前缀等后续步骤才能正常作用。
+func ensureNodeNames(nodes []map[string]any) []map[string]any {
+	return model.NewNodeList(nodes, "").EnsureNodeNames().Raws()
+}
+
+// unnamedMarkerPrefix 是转换前写入空名链接的临时名称前缀。
+// 内核会原样保留这个 fragment/ps/remarks，转换完成后 clearUnnamedMarkers
+// 再把带前缀的名称清空，交给 EnsureNodeNames 生成 server:port 兜底名。
+// 这样不依赖内核 -01/-02 占位名的形态，也不会误伤用户自建的 -01。
+const unnamedMarkerPrefix = "__subforge_unnamed_"
+
+// prepareLinkNames 为缺少名称的分享链接写入名称标记，只改名称字段。
+func prepareLinkNames(buf []byte) []byte {
+	data := convert.DecodeBase64(buf)
+	lines := strings.Split(string(data), "\n")
+	changed := false
+	markerIdx := 0
+	for i, raw := range lines {
+		line := strings.TrimRight(string(raw), " \r")
+		marked, ok := markEmptyLinkName(line, markerIdx)
+		if ok {
+			markerIdx++
+			changed = true
+			lines[i] = marked
+			continue
+		}
+		lines[i] = line
+	}
+	if !changed {
+		return buf
+	}
+	return []byte(strings.Join(lines, "\n"))
+}
+
+func markEmptyLinkName(line string, idx int) (string, bool) {
+	scheme, body, ok := strings.Cut(line, "://")
+	if !ok {
+		return line, false
+	}
+	marker := fmt.Sprintf("%s%d__", unnamedMarkerPrefix, idx)
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "vmess":
+		return markVmessName(line, body, marker)
+	case "ssr":
+		return markSSRName(line, body, marker)
+	default:
+		if !linkNeedsName(scheme) {
+			return line, false
+		}
+		u, err := url.Parse(line)
+		if err != nil || strings.TrimSpace(u.Fragment) != "" {
+			return line, false
+		}
+		return appendFragmentName(line, marker), true
+	}
+}
+
+// linkNeedsName 列出内核不会为空 fragment 自动命名的协议。
+// socks/http/anytls/mierus 会回落到 server 或 server:port，无需写入标记。
+func linkNeedsName(scheme string) bool {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "hysteria", "hysteria2", "hy2", "hysteria2+realm", "hy2+realm",
+		"tuic", "trojan", "vless", "ss":
+		return true
+	default:
+		return false
+	}
+}
+
+func appendFragmentName(line, name string) string {
+	if i := strings.LastIndexByte(line, '#'); i >= 0 {
+		line = line[:i]
+	}
+	return line + "#" + url.PathEscape(name)
+}
+
+// markVmessName 处理 Base64 JSON 与 Xray URL 两种 vmess 形态。
+func markVmessName(line, body, marker string) (string, bool) {
+	raw, frag, hasFrag := strings.Cut(body, "#")
+	if hasFrag && strings.TrimSpace(frag) != "" {
+		return line, false
+	}
+	decoded, enc, ok := decodeLinkBase64(raw)
+	if !ok {
+		return appendFragmentName(line, marker), true
+	}
+	var values map[string]any
+	if json.Unmarshal(decoded, &values) != nil || values == nil {
+		return appendFragmentName(line, marker), true
+	}
+	ps, _ := values["ps"].(string)
+	if strings.TrimSpace(ps) != "" {
+		return line, false
+	}
+	values["ps"] = marker
+	out, err := json.Marshal(values)
+	if err != nil {
+		return line, false
+	}
+	return "vmess://" + enc.EncodeToString(out), true
+}
+
+// markSSRName 按内核 decodeUrlSafe 的口径（RawURLEncoding）判断 remarks；
+// 非规范编码在内核里会退化成空名，因此同样写入标记。
+func markSSRName(line, body, marker string) (string, bool) {
+	decoded, _, ok := decodeLinkBase64(body)
+	if !ok {
+		return line, false
+	}
+	before, after, found := strings.Cut(string(decoded), "/?")
+	if !found {
+		return line, false
+	}
+	// 内核在 ParseQuery 前会先把 +/ 换成 -_（urlSafe），这里保持一致。
+	query, err := url.ParseQuery(strings.NewReplacer("+", "-", "/", "_").Replace(after))
+	if err != nil {
+		return line, false
+	}
+	if remarks := query.Get("remarks"); remarks != "" {
+		if dec, err := base64.RawURLEncoding.DecodeString(remarks); err == nil && strings.TrimSpace(string(dec)) != "" {
+			return line, false
+		}
+	}
+	query.Set("remarks", base64.RawURLEncoding.EncodeToString([]byte(marker)))
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(before + "/?" + query.Encode()))
+	return "ssr://" + encoded, true
+}
+
+func clearUnnamedMarkers(nodes []map[string]any) {
+	for _, n := range nodes {
+		if strings.HasPrefix(model.MapString(n, "name"), unnamedMarkerPrefix) {
+			n["name"] = ""
+		}
+	}
+}
+
+func decodeLinkBase64(s string) ([]byte, *base64.Encoding, bool) {
+	s = strings.TrimSpace(s)
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding,
+		base64.URLEncoding, base64.RawURLEncoding,
+	} {
+		if b, err := enc.DecodeString(s); err == nil {
+			return b, enc, true
+		}
+	}
+	return nil, nil, false
 }
 
 // normalizeObfsNone 把 hysteria / hysteria2 节点里的 obfs=none 归一成「无混淆」。
@@ -213,17 +368,20 @@ func DecodeSource(buf []byte) (Decoded, error) {
 		proxyGroups, _ := model.ParseClashProxyGroups(sniff.Decoded)
 		// 用户手写的 Clash YAML 也可能有 hysteria2 obfs: none，不剥掉会被内核拒收。
 		normalizeObfsNone(proxies)
+		proxies = ensureNodeNames(proxies)
 		return Decoded{Nodes: proxies, Providers: providers, Rules: rules, RuleProviders: ruleProviders,
 			ProxyGroups: proxyGroups, Warnings: warnings}, nil
 	default:
-		nodes, err := convert.ConvertsV2Ray(sniff.Decoded)
+		nodes, err := convert.ConvertsV2Ray(prepareLinkNames(sniff.Decoded))
 		if err != nil {
 			return Decoded{}, fmt.Errorf("解析订阅内容: %w", err)
 		}
 		if len(nodes) == 0 {
 			return Decoded{}, ErrEmptySubscription
 		}
+		clearUnnamedMarkers(nodes)
 		normalizeObfsNone(nodes)
+		nodes = ensureNodeNames(nodes)
 		return Decoded{Nodes: nodes}, nil
 	}
 }

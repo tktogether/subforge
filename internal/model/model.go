@@ -178,6 +178,121 @@ func (ns NodeList) Dedupe() NodeList {
 	return out
 }
 
+// EnsureNodeNames 保证每个节点名称非空，并让本次生成的兜底名在整批内唯一。
+// 已有非空名称保持原样，不重命名，避免改变分组/规则的既有引用。
+//
+// reserved 是同一配置里不能占用的名称（代理组名、内置出站），生成名会避让。
+// 名称写回 Raw["name"]，Raw 仍是事实源；返回的 NodeList 切片是浅拷贝，
+// 但 Raw 与入参共享。解析边界和渲染前都要过这一层：空名会让 Clash 客户端
+// 与 provider 同步脚本整份拒收。
+func (ns NodeList) EnsureNodeNames(reserved ...string) NodeList {
+	out, _ := ns.ensureNodeNames(false, reserved...)
+	return out
+}
+
+// EnsureUniqueNodeNames 在 EnsureNodeNames 基础上，把已有重名节点也追加序号，
+// 返回重命名说明供转换告警使用。合并多个来源后渲染前使用。
+//
+// 重名时保留首个节点的名称，后续节点改名；这样原分组里按名称的引用仍指向
+// 首个节点，改名事实通过返回的告警暴露，避免静默改变路由。
+func (ns NodeList) EnsureUniqueNodeNames(reserved ...string) (NodeList, []string) {
+	return ns.ensureNodeNames(true, reserved...)
+}
+
+func (ns NodeList) ensureNodeNames(dedupeExisting bool, reserved ...string) (NodeList, []string) {
+	out := make(NodeList, len(ns))
+	copy(out, ns)
+	used := make(map[string]bool, len(out)+len(reserved))
+	for _, name := range reserved {
+		if strings.TrimSpace(name) != "" {
+			used[name] = true
+		}
+	}
+	// 已有名称（含重复名）全部占位，生成名不能与之冲突。
+	for i := range out {
+		if name := nodeName(out[i]); strings.TrimSpace(name) != "" {
+			used[name] = true
+		}
+	}
+
+	seen := make(map[string]bool, len(out))
+	var warnings []string
+	for i := range out {
+		name := nodeName(out[i])
+		if !needsGeneratedName(name) {
+			// 派生字段与 Raw 不一致时，以 Raw 为准同步回来。
+			out[i].Name = name
+			if !dedupeExisting || !seen[name] {
+				seen[name] = true
+				continue
+			}
+			renamed := uniqueNodeName(used, name)
+			out[i].Raw = ensureRaw(out[i].Raw)
+			out[i].Raw["name"] = renamed
+			out[i].Name = renamed
+			used[renamed] = true
+			warnings = append(warnings, fmt.Sprintf("节点名 %q 重复，已重命名为 %q（原引用仍指向首个同名节点）", name, renamed))
+			continue
+		}
+		renamed := uniqueNodeName(used, fallbackNodeName(out[i]))
+		out[i].Raw = ensureRaw(out[i].Raw)
+		out[i].Raw["name"] = renamed
+		out[i].Name = renamed
+		used[renamed] = true
+	}
+	return out, warnings
+}
+
+func ensureRaw(raw map[string]any) map[string]any {
+	if raw == nil {
+		return make(map[string]any, 1)
+	}
+	return raw
+}
+
+// nodeName 以 Raw 为事实源取名称；Raw 没写 name 时回落到派生字段。
+func nodeName(n Node) string {
+	if n.Raw != nil {
+		if _, ok := n.Raw["name"]; ok {
+			return MapString(n.Raw, "name")
+		}
+	}
+	return n.Name
+}
+
+// needsGeneratedName 判断名称是否必须重新生成：空名或纯空白。
+func needsGeneratedName(name string) bool {
+	return strings.TrimSpace(name) == ""
+}
+
+// uniqueNodeName 在 used 集合内为 base 找一个未占用的名称，冲突时追加 -2、-3。
+func uniqueNodeName(used map[string]bool, base string) string {
+	name := base
+	for suffix := 2; used[name]; suffix++ {
+		name = fmt.Sprintf("%s-%d", base, suffix)
+	}
+	return name
+}
+
+// fallbackNodeName 生成可读、稳定的兜底名：优先 server:port（内核多数协议
+// 遇到空 fragment 时不会兜底命名），缺失时依次回落到 server、port、协议类型。
+func fallbackNodeName(n Node) string {
+	server := strings.TrimSpace(n.Server)
+	port := strings.TrimSpace(n.Port)
+	switch {
+	case server != "" && port != "":
+		return server + ":" + port
+	case server != "":
+		return server
+	case port != "":
+		return "port:" + port
+	case strings.TrimSpace(n.Type) != "":
+		return strings.TrimSpace(n.Type)
+	default:
+		return "未命名节点"
+	}
+}
+
 // MapString 把 map 中的值归一化为字符串，便于统一处理内核的类型抖动
 // （"port": "443" 与 "port": 443 均可能出现）。
 func MapString(m map[string]any, key string) string {
