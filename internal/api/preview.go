@@ -142,6 +142,8 @@ func (s *Server) handleAPIPipelineTest(w http.ResponseWriter, r *http.Request) {
 		s.writeAPIError(w, r, http.StatusBadRequest, err)
 		return
 	}
+	// 与实际转换一致：节点进入管线前只补空名，渲染前才对合并结果去重。
+	list = list.EnsureNodeNames()
 	plan, err := s.compilePreviewPlan(req.Name, previewSteps(req.Steps))
 	if err != nil {
 		s.writeAPIError(w, r, http.StatusBadRequest, err)
@@ -152,13 +154,16 @@ func (s *Server) handleAPIPipelineTest(w http.ResponseWriter, r *http.Request) {
 		s.writeAPIError(w, r, http.StatusBadRequest, err)
 		return
 	}
+	nodes, afterWarns := res.Nodes.EnsureUniqueNodeNames()
+	res.Nodes = nodes
+	warnings := append(append([]string{}, res.Warnings...), afterWarns...)
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"name":         req.Name,
 		"before_count": list.Len(),
 		"after_count":  res.Nodes.Len(),
 		"before":       summarizePreviewNodes(list, 50),
 		"after":        summarizePreviewNodes(res.Nodes, 50),
-		"warnings":     warningsArray(res.Warnings),
+		"warnings":     warningsArray(warnings),
 	})
 }
 
@@ -267,6 +272,9 @@ func clampPreviewLimit(limit int) int {
 }
 
 func (s *Server) writeSourcePreview(w http.ResponseWriter, r *http.Request, name, pipeline string, list model.NodeList, limit int) {
+	// 解析与渲染前使用同一套名称规范化，避免预览显示空名而实际产物已有兜底名。
+	// 管线前只补空名，管线后再对结果去重，与 Engine.Run 的处理顺序一致。
+	list = list.EnsureNodeNames()
 	before := list
 	warnings := []string{}
 	if pipeline != "" {
@@ -285,8 +293,10 @@ func (s *Server) writeSourcePreview(w http.ResponseWriter, r *http.Request, name
 			s.writeAPIError(w, r, http.StatusBadRequest, err)
 			return
 		}
-		warnings = res.Warnings
-		list = res.Nodes
+		nodes, afterWarns := res.Nodes.EnsureUniqueNodeNames()
+		list = nodes
+		warnings = append(warnings, res.Warnings...)
+		warnings = append(warnings, afterWarns...)
 	}
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"name":         name,

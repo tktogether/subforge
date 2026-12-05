@@ -38,6 +38,28 @@ func TestAPIPipelineTestRun(t *testing.T) {
 	}
 }
 
+// TestAPIPipelineTestFillsNames 预览与实际转换使用同一套名称兜底：
+// 管线把名称清空后，after 展示的应是 server:port，而不是空名。
+func TestAPIPipelineTestFillsNames(t *testing.T) {
+	ts, _, _ := profileServer(t)
+	body := `{"name":"清空名称","steps":[{"op":"op.rename","args":{"pattern":"^.*$","repl":""}}],"nodes":[{"name":"HK-01","type":"ss","server":"hk.example.com","port":8388}]}`
+	st, resp := doJSON(t, ts, http.MethodPost, "/api/pipelines/test", json.RawMessage(body))
+	if st != http.StatusOK {
+		t.Fatalf("status=%d body=%s", st, resp)
+	}
+	var got struct {
+		After []struct {
+			Name string `json:"name"`
+		} `json:"after"`
+	}
+	if err := json.Unmarshal([]byte(resp), &got); err != nil {
+		t.Fatalf("unmarshal: %v body=%s", err, resp)
+	}
+	if len(got.After) != 1 || got.After[0].Name != "hk.example.com:8388" {
+		t.Fatalf("预览未补兜底名: %+v body=%s", got, resp)
+	}
+}
+
 func TestAPIPipelineTestRunBadNodes(t *testing.T) {
 	ts, _, _ := profileServer(t)
 	st, resp := doJSON(t, ts, http.MethodPost, "/api/pipelines/test", map[string]any{
@@ -88,6 +110,33 @@ func TestAPIAirportPreviewProcess(t *testing.T) {
 	}
 	if len(got.After) != 1 || got.After[0].Name != "P-HK-01" {
 		t.Fatalf("机场预览节点不符: %+v", got)
+	}
+}
+
+// TestAPIAirportPreviewFillsNames 来源预览在管线清空名称后也要展示兜底名，
+// 与 /subscribe 的实际产物保持同一口径。
+func TestAPIAirportPreviewFillsNames(t *testing.T) {
+	ts, _, mgr := profileServer(t)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("proxies:\n  - {name: HK-01, type: ss, server: hk.example.com, port: 8388, cipher: aes-256-gcm, password: pw}\n"))
+	}))
+	t.Cleanup(up.Close)
+	a, err := mgr.AddAirport(t.Context(), "空名预览", up.URL, "", true)
+	if err != nil {
+		t.Fatalf("AddAirport: %v", err)
+	}
+	if _, err := mgr.CreatePipeline(t.Context(), "blank-name", "", `[{"op":"op.rename","args":{"pattern":"^.*$","repl":""}}]`, true); err != nil {
+		t.Fatalf("CreatePipeline: %v", err)
+	}
+	if err := mgr.SetAirportPipeline(t.Context(), a.ID, "blank-name"); err != nil {
+		t.Fatalf("SetAirportPipeline: %v", err)
+	}
+	st, resp := doJSON(t, ts, http.MethodPost, fmt.Sprintf("/api/airports/%d/preview-process", a.ID), map[string]any{})
+	if st != http.StatusOK {
+		t.Fatalf("status=%d body=%s", st, resp)
+	}
+	if !strings.Contains(resp, `"name":"hk.example.com:8388"`) {
+		t.Fatalf("来源预览未补兜底名: %s", resp)
 	}
 }
 
