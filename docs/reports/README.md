@@ -25,6 +25,7 @@
 | [v0.8.3-release-verification.md](v0.8.3-release-verification.md) | 发布产物验证 | 2026-11-29 | 工作流成功；Release 资产与校验和可复核；GHCR `v0.8.3`/`latest` 同摘要；生产容器已切换到官方镜像并通过内核校验 |
 | [v0.8.4-release-verification.md](v0.8.4-release-verification.md) | 发布产物验证 | 2026-12-05 | 工作流成功；Release 资产与校验和可复核；GHCR `v0.8.4`/`latest` 同摘要，scratch 变体已推送；生产容器尚未升级 |
 | [v0.8.5-release-verification.md](v0.8.5-release-verification.md) | 发布产物验证 | 2026-12-05 | 工作流成功；Release 资产与校验和可复核；GHCR `v0.8.5`/`latest` 同摘要；生产已升级，OpenClash 自定义规则已迁移并通过运行时校验 |
+| [v0.8.6-release-verification.md](v0.8.6-release-verification.md) | 发布产物验证 | 2026-12-06 | 工作流成功；规则备注完成回填；全部分组字面量展开修复已同步 OpenClash，运行时节点/规则数校验通过 |
 
 发布类报告（`vX.Y.Z-release-verification.md`）与里程碑报告的分工不同：里程碑报告回答
 "这一版整体是否可交付"，发布报告只回答"这一次发布的产物是否可用、边界在哪"。
