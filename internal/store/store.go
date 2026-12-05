@@ -233,6 +233,8 @@ type Rule struct {
 	Source    string `json:"source"`
 	Raw       string `json:"raw"`
 	OriginKey string `json:"origin_key"`
+	// Remark 是用户备注，仅用于界面识别，不参与规则渲染。
+	Remark    string `json:"remark"`
 	SortOrder int    `json:"sort_order"`
 	// v2：规则不再归属订阅方案（无 profile_id），只用 Source 区分来源。
 	CreatedAt time.Time `json:"created_at"`
@@ -634,10 +636,7 @@ func (d *DB) UpdateRuleFromSource(ctx context.Context, id int64, ruleType, ruleP
 
 // GetRule 按 id 返回规则；不存在时返回 sql.ErrNoRows。
 func (d *DB) GetRule(ctx context.Context, id int64) (*Rule, error) {
-	var r Rule
-	err := d.db.QueryRowContext(ctx,
-		"SELECT id, rule_type, COALESCE(rule_param, ''), rule_config, resolve_dns, enabled, COALESCE(source, ''), COALESCE(raw, ''), COALESCE(origin_key, ''), sort_order, created_at, updated_at FROM rules WHERE id = ?", id).
-		Scan(&r.ID, &r.RuleType, &r.RuleParam, &r.RuleConfig, &r.ResolveDNS, &r.Enabled, &r.Source, &r.Raw, &r.OriginKey, &r.SortOrder, &r.CreatedAt, &r.UpdatedAt)
+	r, err := scanRule(d.db.QueryRowContext(ctx, "SELECT "+ruleColumns+" FROM rules WHERE id = ?", id))
 	if err != nil {
 		return nil, err
 	}
@@ -663,6 +662,53 @@ func (d *DB) UpdateRule(ctx context.Context, id int64, ruleType, ruleParam strin
 	return nil
 }
 
+// UpdateRuleFields 用一条 UPDATE 原子更新来源、核心字段与备注。
+// source/remark 为 nil 时保持原值；空串表示改为空。
+// 任一步失败不会留下部分更新；撞唯一索引时返回固定文案错误。
+func (d *DB) UpdateRuleFields(ctx context.Context, id int64, source *string, ruleType, ruleParam string, ruleConfig int64, resolveDNS, enabled bool, remark *string) error {
+	var src any
+	if source != nil {
+		src = *source
+	}
+	var rem any
+	if remark != nil {
+		rem = *remark
+	}
+	res, err := d.db.ExecContext(ctx,
+		"UPDATE rules SET source = COALESCE(?, source), rule_type = ?, rule_param = ?, rule_config = ?, "+
+			"resolve_dns = ?, enabled = ?, remark = COALESCE(?, remark), updated_at = ? WHERE id = ?",
+		src, ruleType, ruleParam, ruleConfig, resolveDNS, enabled, rem, time.Now(), id)
+	if err != nil {
+		return wrapUniqueRuleError(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	d.touchArtifacts(ctx)
+	return nil
+}
+
+// SetRuleRemark 更新规则备注。备注不参与渲染，不触发产物失效。
+func (d *DB) SetRuleRemark(ctx context.Context, id int64, remark string) error {
+	res, err := d.db.ExecContext(ctx,
+		"UPDATE rules SET remark = ?, updated_at = ? WHERE id = ?", remark, time.Now(), id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 // AddRuleWithSource 新增一条带来源的规则，返回新行。
 //
 // rule.Source 决定它落在哪个来源层（空串 = 自定义规则，"airport:<机场名>" = 机场导入）。
@@ -670,10 +716,10 @@ func (d *DB) UpdateRule(ctx context.Context, id int64, ruleType, ruleParam strin
 // 撞唯一索引 (source, origin_key) 时返回固定文案错误（API 层判 409）。
 func (d *DB) AddRuleWithSource(ctx context.Context, rule Rule) (*Rule, error) {
 	res, err := d.db.ExecContext(ctx,
-		"INSERT INTO rules (rule_type, rule_param, rule_config, resolve_dns, enabled, source, raw, origin_key, sort_order, created_at, updated_at) "+
-			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO rules (rule_type, rule_param, rule_config, resolve_dns, enabled, source, raw, origin_key, remark, sort_order, created_at, updated_at) "+
+			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		rule.RuleType, rule.RuleParam, rule.RuleConfig, rule.ResolveDNS, rule.Enabled,
-		rule.Source, rule.Raw, rule.OriginKey, resolveSortOrder(rule.SortOrder), time.Now(), time.Now())
+		rule.Source, rule.Raw, rule.OriginKey, rule.Remark, resolveSortOrder(rule.SortOrder), time.Now(), time.Now())
 	if err != nil {
 		return nil, wrapUniqueRuleError(err)
 	}
@@ -974,6 +1020,7 @@ func migrate(db *sql.DB) error {
 		{"source", "TEXT NOT NULL DEFAULT ''"},
 		{"raw", "TEXT NOT NULL DEFAULT ''"},
 		{"origin_key", "TEXT NOT NULL DEFAULT ''"},
+		{"remark", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumnIfMissing(db, "rules", c.col, c.decl); err != nil {
 			return fmt.Errorf("迁移 rules.%s: %w", c.col, err)

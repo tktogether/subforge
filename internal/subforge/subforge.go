@@ -408,23 +408,8 @@ func (m *Manager) DeleteProxyGroup(ctx context.Context, id int64) error {
 type Rule = store.Rule
 
 // ListRules 返回所有规则。
-// rule_param 列可为 NULL，用 COALESCE 兜底。
 func (m *Manager) ListRules(ctx context.Context) ([]Rule, error) {
-	rows, err := m.db.Raw().QueryContext(ctx,
-		"SELECT id, rule_type, COALESCE(rule_param, ''), rule_config, resolve_dns, enabled, COALESCE(source, ''), COALESCE(raw, ''), COALESCE(origin_key, ''), sort_order, created_at, updated_at FROM rules ORDER BY sort_order, id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Rule{}
-	for rows.Next() {
-		var r Rule
-		if err := rows.Scan(&r.ID, &r.RuleType, &r.RuleParam, &r.RuleConfig, &r.ResolveDNS, &r.Enabled, &r.Source, &r.Raw, &r.OriginKey, &r.SortOrder, &r.CreatedAt, &r.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return m.db.ListRulesFiltered(ctx, store.SourceFilter{All: true})
 }
 
 // AddRule 新增自定义规则（source 为空串，即「自定义」来源，不属于任何方案）。
@@ -564,6 +549,17 @@ func (m *Manager) UpdateRule(ctx context.Context, id int64, ruleType, ruleParam 
 		return err
 	}
 	return nil
+}
+
+// UpdateRuleFields 原子更新规则来源、核心字段与备注（nil = 保持原值）。
+func (m *Manager) UpdateRuleFields(ctx context.Context, id int64, source *string, ruleType, ruleParam string, ruleConfig int64, resolveDNS, enabled bool, remark *string) error {
+	return m.db.UpdateRuleFields(ctx, id, source, ruleType, ruleParam, ruleConfig, resolveDNS, enabled, remark)
+}
+
+// SetRuleRemark 更新单条规则的备注。
+// 不存在时保留 sql.ErrNoRows，便于 HTTP 层映射为 404。
+func (m *Manager) SetRuleRemark(ctx context.Context, id int64, remark string) error {
+	return m.db.SetRuleRemark(ctx, id, remark)
 }
 
 // --- 订阅编译输入 ---

@@ -459,4 +459,24 @@ func TestBumpArtifactVersion_NoBump(t *testing.T) {
 	if after != before {
 		t.Fatalf("PutSourceCache 后 ArtifactVersion = %d，期望不变（前值 %d）", after, before)
 	}
+
+	// 规则备注同样不进入产物，不应触发预生成产物失效。
+	r, err := d.AddRuleWithSource(ctx, Rule{RuleType: "DOMAIN", RuleParam: "remark-bump.example.com", Enabled: true})
+	if err != nil {
+		t.Fatalf("AddRuleWithSource: %v", err)
+	}
+	before, err = d.ArtifactVersion(ctx)
+	if err != nil {
+		t.Fatalf("读前值失败: %v", err)
+	}
+	if err := d.SetRuleRemark(ctx, r.ID, "仅界面备注"); err != nil {
+		t.Fatalf("SetRuleRemark: %v", err)
+	}
+	after, err = d.ArtifactVersion(ctx)
+	if err != nil {
+		t.Fatalf("读后值失败: %v", err)
+	}
+	if after != before {
+		t.Fatalf("SetRuleRemark 后 ArtifactVersion = %d，期望不变（前值 %d）", after, before)
+	}
 }

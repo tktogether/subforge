@@ -264,7 +264,7 @@ func (d *DB) DeleteProfile(ctx context.Context, id int64) error {
 
 // ruleColumns 是 rules 表的读取列（v2 已无 profile_id），供 List/Get 类查询共用。
 const ruleColumns = "id, rule_type, COALESCE(rule_param, ''), rule_config, resolve_dns, enabled, " +
-	"COALESCE(source, ''), COALESCE(raw, ''), COALESCE(origin_key, ''), sort_order, created_at, updated_at"
+	"COALESCE(source, ''), COALESCE(raw, ''), COALESCE(origin_key, ''), COALESCE(remark, ''), sort_order, created_at, updated_at"
 
 // scanRule 从一行读出 Rule（列序必须与 ruleColumns 对齐）。
 func scanRule(row interface {
@@ -272,7 +272,7 @@ func scanRule(row interface {
 }) (Rule, error) {
 	var r Rule
 	if err := row.Scan(&r.ID, &r.RuleType, &r.RuleParam, &r.RuleConfig, &r.ResolveDNS, &r.Enabled,
-		&r.Source, &r.Raw, &r.OriginKey, &r.SortOrder, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&r.Source, &r.Raw, &r.OriginKey, &r.Remark, &r.SortOrder, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return Rule{}, err
 	}
 	return r, nil

@@ -161,6 +161,14 @@ func validateRule(ruleType, ruleParam string) error {
 	return nil
 }
 
+// validateRuleRemark 限制备注长度，避免界面/日志被超长文本放大。
+func validateRuleRemark(remark string) error {
+	if len([]rune(remark)) > 500 {
+		return errors.New("备注不能超过 500 字")
+	}
+	return nil
+}
+
 // validateSelfNode 校验自建节点输入：链接非空，且链接能被解析引擎逐节点解析。
 // 名称可留空——留空 = 输出链接自带的名字（applySelfNodeName 对空名原样返回
 // 链接，客户端展示 fragment/ps 里的名字），因此名称不参与校验。
@@ -532,6 +540,7 @@ type ruleView struct {
 	Enabled    bool   `json:"enabled"`
 	SortOrder  int    `json:"sort_order"`
 	Source     string `json:"source"`
+	Remark     string `json:"remark"`
 	GroupName  string `json:"group_name"`
 	// raw/origin_key 体积大且只有少数编辑场景需要，默认不返回。
 	Raw       string `json:"raw,omitempty"`
@@ -630,7 +639,7 @@ func (s *Server) handleAPIRules(w http.ResponseWriter, r *http.Request) {
 			}
 			groupName := groupNameByID[ru.RuleConfig]
 			if search != "" {
-				haystack := strings.ToLower(strings.Join([]string{ru.RuleType, ru.RuleParam, ru.Source, groupName}, " "))
+				haystack := strings.ToLower(strings.Join([]string{ru.RuleType, ru.RuleParam, ru.Source, ru.Remark, groupName}, " "))
 				if !strings.Contains(haystack, search) {
 					continue
 				}
@@ -639,7 +648,7 @@ func (s *Server) handleAPIRules(w http.ResponseWriter, r *http.Request) {
 				ID: ru.ID, RuleType: ru.RuleType, RuleParam: ru.RuleParam,
 				RuleConfig: ru.RuleConfig, ResolveDNS: ru.ResolveDNS,
 				Enabled: ru.Enabled, SortOrder: ru.SortOrder, Source: ru.Source,
-				GroupName: groupName,
+				Remark: ru.Remark, GroupName: groupName,
 			}
 			if includeRaw {
 				v.Raw = ru.Raw
@@ -669,6 +678,7 @@ func (s *Server) handleAPIRules(w http.ResponseWriter, r *http.Request) {
 			ResolveDNS bool   `json:"resolve_dns"`
 			Enabled    bool   `json:"enabled"`
 			Source     string `json:"source"`
+			Remark     string `json:"remark"`
 			// v2 起规则只按来源分层；profile_id 已下线，出现即 400。
 			ProfileID *int64 `json:"profile_id"`
 		}
@@ -683,6 +693,11 @@ func (s *Server) handleAPIRules(w http.ResponseWriter, r *http.Request) {
 			s.writeAPIError(w, r, http.StatusBadRequest, err)
 			return
 		}
+		remark := strings.TrimSpace(req.Remark)
+		if err := validateRuleRemark(remark); err != nil {
+			s.writeAPIError(w, r, http.StatusBadRequest, err)
+			return
+		}
 		rule, err := m.AddRuleWithSource(r.Context(), subforge.Rule{
 			RuleType:   req.RuleType,
 			RuleParam:  req.RuleParam,
@@ -690,6 +705,7 @@ func (s *Server) handleAPIRules(w http.ResponseWriter, r *http.Request) {
 			ResolveDNS: req.ResolveDNS,
 			Enabled:    req.Enabled,
 			Source:     strings.TrimSpace(req.Source),
+			Remark:     remark,
 		})
 		if err != nil {
 			s.writeAPIError(w, r, http.StatusInternalServerError, err)
@@ -727,6 +743,8 @@ func (s *Server) handleAPIRule(w http.ResponseWriter, r *http.Request) {
 			Enabled    bool   `json:"enabled"`
 			// Source 非 nil = 改来源（空串=改为自定义）；nil = 不动来源。
 			Source *string `json:"source"`
+			// Remark 非 nil = 改备注；nil = 保持原值。
+			Remark *string `json:"remark"`
 			// v2 起规则只按来源分层；profile_id 已下线，出现即 400。
 			ProfileID *int64 `json:"profile_id"`
 		}
@@ -741,25 +759,28 @@ func (s *Server) handleAPIRule(w http.ResponseWriter, r *http.Request) {
 			s.writeAPIError(w, r, http.StatusBadRequest, err)
 			return
 		}
-		// 先改来源再覆盖其余字段：撞唯一索引 (source, origin_key) 时整次更新失败。
-		if req.Source != nil {
-			if err := m.DB().SetRuleSource(r.Context(), id, strings.TrimSpace(*req.Source)); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					s.writeAPIError(w, r, http.StatusNotFound, fmt.Errorf("规则 %d 不存在", id))
-					return
-				}
-				if isDuplicateRuleSourceError(err) {
-					s.writeAPIError(w, r, http.StatusConflict, err)
-					return
-				}
-				s.writeAPIError(w, r, http.StatusInternalServerError, err)
+		var remark *string
+		if req.Remark != nil {
+			v := strings.TrimSpace(*req.Remark)
+			if err := validateRuleRemark(v); err != nil {
+				s.writeAPIError(w, r, http.StatusBadRequest, err)
 				return
 			}
+			remark = &v
 		}
-		if err := m.UpdateRule(r.Context(), id, req.RuleType, req.RuleParam, req.RuleConfig, req.ResolveDNS, req.Enabled); err != nil {
-			// store 对不存在的 id 返回 sql.ErrNoRows；不翻成 404 会漏成 500。
+		var source *string
+		if req.Source != nil {
+			v := strings.TrimSpace(*req.Source)
+			source = &v
+		}
+		// 来源、核心字段与备注用一条 UPDATE 原子写入，避免部分更新与并发快照问题。
+		if err := m.UpdateRuleFields(r.Context(), id, source, req.RuleType, req.RuleParam, req.RuleConfig, req.ResolveDNS, req.Enabled, remark); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				s.writeAPIError(w, r, http.StatusNotFound, fmt.Errorf("规则 %d 不存在", id))
+				return
+			}
+			if isDuplicateRuleSourceError(err) {
+				s.writeAPIError(w, r, http.StatusConflict, err)
 				return
 			}
 			s.writeAPIError(w, r, http.StatusInternalServerError, err)
