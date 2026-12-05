@@ -417,3 +417,46 @@ func TestExpandGroupExtras(t *testing.T) {
 		t.Fatalf("空分组应返回 nil, got %+v", got)
 	}
 }
+
+// TestExpandGroupExtras_LiteralNodeNames 全部来源/自建扩展必须按字面量引用节点名。
+// 节点名常带 []、|、emoji 等正则元字符，直接拼进分组会被 ResolveGroups 当成正则，
+// 导致只命中部分节点或回退 DIRECT。
+func TestExpandGroupExtras_LiteralNodeNames(t *testing.T) {
+	nodes := model.NewNodeList([]map[string]any{
+		{"name": "[机场A] HK-01 | 专线", "type": "ss"},
+		{"name": "[机场B] JP-01 (2x)", "type": "ss"},
+		{"name": "自建-节点", "type": "ss"},
+	}, "x")
+	groups := []render.Group{
+		{Name: "全部", Type: "select", Proxies: []string{"DIRECT"}, IncludeAllSources: true, IncludeSelf: true},
+	}
+	got := ResolveGroups(expandGroupExtras(groups, nodes, map[string]bool{"x": false}), nodes.Names())
+	want := []string{"DIRECT", "[机场A] HK-01 | 专线", "[机场B] JP-01 (2x)", "自建-节点"}
+	if !sameStrings(got[0].Proxies, want) {
+		t.Fatalf("全部来源成员 = %v，want %v", got[0].Proxies, want)
+	}
+}
+
+// TestExpandGroupExtras_SelfSplit 全部来源与自建分别按节点 Source 展开，且都按字面量引用。
+func TestExpandGroupExtras_SelfSplit(t *testing.T) {
+	nodes := model.NodeList{
+		model.NodeFromRaw(map[string]any{"name": "[机场A] HK-01", "type": "ss"}, "airport:A"),
+		model.NodeFromRaw(map[string]any{"name": "自建-节点 (1)", "type": "ss"}, "S"),
+	}
+	groups := []render.Group{
+		{Name: "仅机场", Type: "select", IncludeAllSources: true},
+		{Name: "仅自建", Type: "select", IncludeSelf: true},
+		{Name: "全部", Type: "select", IncludeAllSources: true, IncludeSelf: true},
+	}
+	got := ResolveGroups(expandGroupExtras(groups, nodes, map[string]bool{"S": true}), nodes.Names())
+	want := [][]string{
+		{"[机场A] HK-01"},
+		{"自建-节点 (1)"},
+		{"[机场A] HK-01", "自建-节点 (1)"},
+	}
+	for i := range want {
+		if !sameStrings(got[i].Proxies, want[i]) {
+			t.Errorf("%s 成员 = %v，want %v", groups[i].Name, got[i].Proxies, want[i])
+		}
+	}
+}

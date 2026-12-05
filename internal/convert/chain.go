@@ -1,6 +1,8 @@
 package convert
 
 import (
+	"regexp"
+
 	"github.com/tktogether/subforge/internal/config"
 	"github.com/tktogether/subforge/internal/model"
 	"github.com/tktogether/subforge/internal/render"
@@ -205,12 +207,22 @@ func expandGroupExtras(groups []render.Group, nodes model.NodeList, selfSources 
 	out := make([]render.Group, len(groups))
 	copy(out, groups)
 	for i := range out {
+		// 节点名可能含 []、|、()、emoji 等正则元字符；扩展成员必须按字面量匹配，
+		// 否则 ResolveGroups 会把节点名当正则，只命中一部分节点甚至回退 DIRECT。
 		if out[i].IncludeAllSources {
-			out[i].Proxies = appendMissingNames(out[i].Proxies, all)
+			out[i].Proxies = appendMissingNames(out[i].Proxies, quoteMemberNames(all))
 		}
 		if out[i].IncludeSelf {
-			out[i].Proxies = appendMissingNames(out[i].Proxies, self)
+			out[i].Proxies = appendMissingNames(out[i].Proxies, quoteMemberNames(self))
 		}
+	}
+	return out
+}
+
+func quoteMemberNames(names []string) []string {
+	out := make([]string, len(names))
+	for i, name := range names {
+		out[i] = regexp.QuoteMeta(name)
 	}
 	return out
 }
