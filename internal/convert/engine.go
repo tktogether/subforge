@@ -270,6 +270,20 @@ func (e *Engine) Run(ctx context.Context, p Params) (Result, error) {
 	if nodes.IsEmpty() {
 		return Result{}, ErrNoNodes
 	}
+	// 管线可能把名称清空（op.rename/op.script），跨来源合并也可能产生重名；
+	// Clash 客户端与 provider 同步脚本会把无名/重名节点视为整份配置的硬错误。
+	// 渲染前统一补名去重，并避让代理组名与内置出站，后续分组展开看到的也是最终名称。
+	reserved := make([]string, 0, len(eff.Groups)+6)
+	for _, g := range eff.Groups {
+		if g.Name != "" {
+			reserved = append(reserved, g.Name)
+		}
+	}
+	if eff.FinalGroup.Enabled {
+		reserved = append(reserved, eff.FinalGroup.ResolvedName())
+	}
+	reserved = append(reserved, "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL")
+	nodes, nameWarns := nodes.EnsureUniqueNodeNames(reserved...)
 	// Clash 系产物的下限是内嵌 mihomo 能加载：单个节点被内核拒绝会让整份配置
 	// 加载失败（例如 Snell v6 需要 mihomo 1.19.34+）。这里按内核兼容性裁剪，
 	// 丢掉的节点名与原因进告警；分组里指向这些节点的字面量成员也一并剔除。
@@ -339,13 +353,14 @@ func (e *Engine) Run(ctx context.Context, p Params) (Result, error) {
 	if wr, ok := renderer.(render.WarningReporter); ok {
 		result.Warnings = wr.Warnings()
 	}
-	if len(sourceWarns) > 0 || len(eff.TemplateWarnings) > 0 || len(planRes.Warnings) > 0 || len(overrideWarns) > 0 || len(finalGroupWarns) > 0 || len(compatWarns) > 0 {
-		// 来源处理告警、模板提示、管线告警、内核兼容性裁剪与统一选择组提示
+	if len(sourceWarns) > 0 || len(eff.TemplateWarnings) > 0 || len(planRes.Warnings) > 0 || len(nameWarns) > 0 || len(overrideWarns) > 0 || len(finalGroupWarns) > 0 || len(compatWarns) > 0 {
+		// 来源处理告警、模板提示、管线告警、名称去重、内核兼容性裁剪与统一选择组提示
 		// 排在渲染阶段提示前面。
-		head := make([]string, 0, len(sourceWarns)+len(eff.TemplateWarnings)+len(planRes.Warnings)+len(overrideWarns)+len(finalGroupWarns)+len(compatWarns))
+		head := make([]string, 0, len(sourceWarns)+len(eff.TemplateWarnings)+len(planRes.Warnings)+len(nameWarns)+len(overrideWarns)+len(finalGroupWarns)+len(compatWarns))
 		head = append(head, sourceWarns...)
 		head = append(head, eff.TemplateWarnings...)
 		head = append(head, planRes.Warnings...)
+		head = append(head, nameWarns...)
 		head = append(head, overrideWarns...)
 		head = append(head, finalGroupWarns...)
 		head = append(head, compatWarns...)
