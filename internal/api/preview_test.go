@@ -290,3 +290,20 @@ func TestPreviewPipelineSpecDBError(t *testing.T) {
 		t.Fatal("关闭 DB 后应返回错误")
 	}
 }
+
+// TestAPIPipelineTestRunSourceField 试运行节点可带 source 字段，供 op.prefix
+// 等依赖来源的步骤验证；不传时仍固定为 preview。
+func TestAPIPipelineTestRunSourceField(t *testing.T) {
+	ts, _, _ := profileServer(t)
+	st, resp := doJSON(t, ts, http.MethodPost, "/api/pipelines/test", map[string]any{
+		"name":  "prefix",
+		"steps": []map[string]any{{"op": "op.prefix"}},
+		"nodes": []map[string]any{{"name": "HK-01", "type": "ss", "server": "hk.example.com", "port": 8388, "source": "机场A"}},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("status=%d body=%s", st, resp)
+	}
+	if !strings.Contains(resp, `"name":"[机场A] HK-01"`) {
+		t.Fatalf("试运行未使用 source 字段: %s", resp)
+	}
+}

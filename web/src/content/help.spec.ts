@@ -96,9 +96,9 @@ describe('GLOSSARY / FIELD_HELP / SCRIPTS / PIPELINE', () => {
     expect(SCRIPTS_HELP.examples[2].code).toBe('node.port = 443')
     expect(SCRIPTS_HELP.examples[3].code).toBe("if (node.raw.sni) { node.raw.sni = 'example.com' }")
   })
-  it('PIPELINE_HELP steps 恰好 10 个真实 kind 且有 scriptStep', () => {
+  it('PIPELINE_HELP steps 恰好 11 个真实 kind 且有 scriptStep', () => {
     const kinds = PIPELINE_HELP.steps.map((s) => s.kind)
-    expect(kinds).toEqual(['filter.regex','filter.region','filter.type','filter.script','op.rename','op.emoji','op.dedupe','op.split','op.sort','op.script'])
+    expect(kinds).toEqual(['filter.regex','filter.region','filter.type','filter.script','op.rename','op.emoji','op.dedupe','op.split','op.prefix','op.sort','op.script'])
     expect(PIPELINE_HELP.order.length).toBeGreaterThan(0)
     expect(PIPELINE_HELP.scriptStep).not.toBe('')
   })

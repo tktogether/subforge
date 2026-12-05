@@ -419,13 +419,15 @@ subforge convert -file sub.b64 -config demo.ini -pipeline lite
 | `op.emoji` | `pattern`、`repl` | 正则前置图标 |
 | `op.dedupe` | — | 按身份指纹去重 |
 | `op.split` | `sep` | 名称截断 |
+| `op.prefix` | `style`（可选） / `prefix`（custom 必填） | 按节点来源加前缀；订阅方案的机场来源是机场名，`/sub` 与 CLI 用 URL 末段/文件名。`style=bracket/dash/space/custom`，custom 模板用 `${source}` 代表来源名 |
 | `op.sort` | `by` | 排序 |
 | `op.script` | — | 脚本操作 |
 
 ### 6.4 注意什么
 
 - `op.rename` / `op.emoji` 缺 `pattern=` 会报 `缺少 pattern=`；`op.sort` 缺 `by=` 会报
-  `缺少 by=`（`internal/config/pipeline.go:97-149`）。
+  `缺少 by=`；`op.prefix style=custom` 缺 `prefix=` 会报错（`internal/config/pipeline.go:97-149`）。
+- `op.prefix` 不带参数时默认按 `[机场名] 节点名` 输出；已有同前缀的节点不会重复添加。它会改变节点名；分组成员在管线之后解析，显式旧名仍按未锚定正则尝试匹配，但建议改成匹配新名字的正则，或使用「包含全部来源」。
 - 步骤参数含空格时用双引号包裹，引号在解析时被剥掉
   （`internal/config/pipeline.go:189-210`）。
 - 管线名不存在时报错并退出：

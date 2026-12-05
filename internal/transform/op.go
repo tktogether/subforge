@@ -256,3 +256,72 @@ func (s Split) Apply(ns model.NodeList) (model.NodeList, error) {
 	}
 	return out, nil
 }
+
+// Prefix 按节点来源给节点名加前缀（控制台的「机场名前缀」步骤）。
+//
+// 机场来源的 node.Source 是机场名称；自建节点在引擎里以临时文件名作为来源，
+// 这里统一显示为「自建节点」。默认格式为 "[机场名] 节点名"，也支持
+// dash（机场名-）、space（机场名 ）与 custom（模板中的 ${source} 占位）。
+type Prefix struct {
+	style    string
+	template string
+}
+
+// NewPrefix 构造前缀步骤。style 为空时用 bracket；custom 必须提供 prefix。
+func NewPrefix(style, template string) (Prefix, error) {
+	style = strings.ToLower(strings.TrimSpace(style))
+	if style == "" {
+		style = "bracket"
+	}
+	switch style {
+	case "bracket", "dash", "space":
+		if strings.TrimSpace(template) != "" {
+			return Prefix{}, fmt.Errorf("prefix= 仅在 style=custom 时使用")
+		}
+	case "custom":
+		if strings.TrimSpace(template) == "" {
+			return Prefix{}, fmt.Errorf("style=custom 需要 prefix=")
+		}
+	default:
+		return Prefix{}, fmt.Errorf("未知 style=%q（可用: bracket/dash/space/custom）", style)
+	}
+	return Prefix{style: style, template: template}, nil
+}
+
+func (p Prefix) Apply(ns model.NodeList) (model.NodeList, error) {
+	out := make(model.NodeList, len(ns))
+	for i, n := range ns {
+		if strings.TrimSpace(n.Name) == "" {
+			out[i] = n
+			continue
+		}
+		prefix := p.prefixFor(n.Source)
+		name := n.Name
+		if prefix != "" && !strings.HasPrefix(name, prefix) {
+			name = prefix + name
+		}
+		out[i] = withName(n, name)
+	}
+	return out, nil
+}
+
+func (p Prefix) prefixFor(source string) string {
+	src := strings.TrimSpace(source)
+	if p.style == "custom" && !strings.Contains(p.template, "${source}") {
+		// 纯字面前缀不依赖来源；空来源也可以加。
+		return p.template
+	}
+	if src == "" {
+		return ""
+	}
+	switch p.style {
+	case "dash":
+		return src + "-"
+	case "space":
+		return src + " "
+	case "custom":
+		return strings.ReplaceAll(p.template, "${source}", src)
+	default:
+		return "[" + src + "] "
+	}
+}

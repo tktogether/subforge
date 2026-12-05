@@ -69,9 +69,9 @@ const saving = ref(false)
 const saveError = ref('')
 
 const DEFAULT_TEST_NODES = JSON.stringify([
-  { name: '香港 01', type: 'ss', server: 'hk.example.com', port: 8388 },
-  { name: '日本 01', type: 'vmess', server: 'jp.example.com', port: 443 },
-  { name: '美国 01', type: 'trojan', server: 'us.example.com', port: 443 },
+  { name: '香港 01', type: 'ss', server: 'hk.example.com', port: 8388, source: '机场A' },
+  { name: '日本 01', type: 'vmess', server: 'jp.example.com', port: 443, source: '机场A' },
+  { name: '美国 01', type: 'trojan', server: 'us.example.com', port: 443, source: '机场B' },
 ], null, 2)
 
 const testDialog = ref(false)
@@ -142,6 +142,8 @@ const paramFields = (op: string): string[] => {
       return ['pattern', 'repl']
     case 'op.split':
       return ['sep']
+    case 'op.prefix':
+      return ['style', 'prefix']
     case 'op.sort':
       return ['by']
     default:
@@ -149,7 +151,19 @@ const paramFields = (op: string): string[] => {
   }
 }
 
+function onPrefixStyleChange(step: { args: Record<string, string> }): void {
+  if ((step.args.style ?? '') === 'custom') {
+    if ((step.args.prefix ?? '') === '') step.args.prefix = '${source}-'
+    return
+  }
+  delete step.args.prefix
+}
+
 function paramHint(op: string, field: string): string {
+  if (op === 'op.prefix') {
+    if (field === 'style') return '默认 [机场名] 节点名；也可选机场名-、机场名 或自定义模板。'
+    if (field === 'prefix') return '自定义时生效；用 ${source} 代表来源名（机场名）。'
+  }
   if (op === 'filter.script' || op === 'op.script') {
     if (field === 'ref') return '从已保存的脚本中选择；脚本需处于启用状态。'
     if (field === 'src') return '直接填写内联脚本代码；与脚本引用二选一。'
@@ -165,6 +179,8 @@ const ARG_LABELS: Record<string, string> = {
   pattern: '匹配正则',
   repl: '替换为',
   sep: '分隔符',
+  style: '前缀格式',
+  prefix: '自定义前缀模板',
   src: '代码',
   ref: '脚本引用',
   timeout: '超时（毫秒）',
@@ -473,6 +489,19 @@ onMounted(() => {
                   </select>
                 </span>
               </SfField>
+              <SfField v-else-if="f === 'style'" :label="ARG_LABELS[f]" :hint="paramHint(step.op, f)">
+                <span class="sf-select-wrap">
+                  <select v-model="step.args.style" class="sf-select" data-testid="step-arg-style" @change="onPrefixStyleChange(step)">
+                    <option value="">[机场名] 节点名（默认）</option>
+                    <option value="dash">机场名-节点名</option>
+                    <option value="space">机场名 节点名</option>
+                    <option value="custom">自定义模板</option>
+                  </select>
+                </span>
+              </SfField>
+              <SfField v-else-if="f === 'prefix' && (step.args.style ?? '') === 'custom'" :label="ARG_LABELS[f]" :hint="paramHint(step.op, f)">
+                <input v-model="step.args.prefix" class="sf-input sf-input--mono" data-testid="step-arg-prefix" spellcheck="false" />
+              </SfField>
               <SfField v-else-if="f === 'ref'" :hint="paramHint(step.op, f)">
                 <template #label><span class="sf-field__label">{{ ARG_LABELS[f] }}</span></template>
                 <span class="sf-select-wrap">
@@ -482,7 +511,7 @@ onMounted(() => {
                   </select>
                 </span>
               </SfField>
-              <SfField v-else :label="ARG_LABELS[f] ?? f" :hint="paramHint(step.op, f)">
+              <SfField v-else-if="f !== 'prefix'" :label="ARG_LABELS[f] ?? f" :hint="paramHint(step.op, f)">
                 <input v-model="step.args[f]" class="sf-input" :class="{ 'sf-input--mono': f === 'src' || f === 'include' || f === 'exclude' || f === 'pattern' || f === 'repl' || f === 'sep' }" data-testid="step-arg" spellcheck="false" />
               </SfField>
             </template>

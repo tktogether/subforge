@@ -590,6 +590,7 @@ export const PIPELINE_HELP = {
     { kind: 'op.emoji', label: '添加地区 Emoji', hint: '按节点名称匹配并替换为 Emoji。', example: 'pattern=香港 repl=🇭🇰' },
     { kind: 'op.dedupe', label: '去重', hint: '按节点指纹去重，不需要参数。', example: 'op.dedupe' },
     { kind: 'op.split', label: '截断节点名', hint: '按第一个分隔符截断节点名称；默认分隔符为 " - "。', example: 'sep=|' },
+    { kind: 'op.prefix', label: '机场名前缀', hint: '按节点来源加前缀；订阅方案的机场来源用机场名，/sub 与 CLI 用 URL 末段或文件名。默认 [机场名] 节点名，把管线设为机场的「处理管线」或方案管线即可生效。', example: 'style=dash' },
     { kind: 'op.sort', label: '排序', hint: '按指定字段排序。', example: 'by=name' },
     { kind: 'op.script', label: '脚本改写', hint: '使用脚本修改节点字段。', example: 'ref=hk-prefix' },
   ],

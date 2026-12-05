@@ -24,7 +24,7 @@ import (
 // on_error 是段落级默认策略，单步可用该步内的 on_error=... 覆盖。
 //
 // 可用 kind：filter.regex / filter.region / filter.type / filter.script /
-// op.rename / op.emoji / op.dedupe / op.split / op.sort / op.script。
+// op.rename / op.emoji / op.dedupe / op.split / op.sort / op.prefix / op.script。
 
 const pipelineSectionPrefix = "pipeline:"
 
@@ -127,6 +127,8 @@ func (st PipelineStep) buildWithResolver(res ScriptResolver) (transform.Stage, e
 		return transform.Dedupe{}, nil
 	case "op.split":
 		return transform.NewSplit(a["sep"]), nil
+	case "op.prefix":
+		return transform.NewPrefix(a["style"], a["prefix"])
 	case "op.sort":
 		by := strings.ToLower(strings.TrimSpace(a["by"]))
 		if by == "" {
@@ -144,7 +146,7 @@ func (st PipelineStep) buildWithResolver(res ScriptResolver) (transform.Stage, e
 		}
 		return asStage(transform.NewScriptOperate(scriptName(a, st.Kind), code, d))
 	default:
-		return nil, fmt.Errorf("未知步骤类型 %q（可用: filter.regex/region/type/script、op.rename/emoji/dedupe/split/sort/script）", st.Kind)
+		return nil, fmt.Errorf("未知步骤类型 %q（可用: filter.regex/region/type/script、op.rename/emoji/dedupe/split/sort/prefix/script）", st.Kind)
 	}
 }
 

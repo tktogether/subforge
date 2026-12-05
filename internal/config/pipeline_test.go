@@ -81,6 +81,35 @@ on_error = warn
 	}
 }
 
+// op.prefix 支持默认括号、dash/space 与 custom；非法 style 在编译期报错。
+func TestPipelineSpec_CompilePrefix(t *testing.T) {
+	for _, body := range []string{
+		`[pipeline:p]
+step = op.prefix
+`,
+		`[pipeline:p]
+step = op.prefix style=dash
+`,
+		`[pipeline:p]
+step = op.prefix style=space
+`,
+		`[pipeline:p]
+step = op.prefix style=custom prefix=${source}-
+`,
+	} {
+		sem := mustSem(t, body)
+		if _, err := sem.Pipelines[0].Compile(); err != nil {
+			t.Fatalf("编译 %q: %v", body, err)
+		}
+	}
+	sem := mustSem(t, `[pipeline:p]
+step = op.prefix style=bad
+`)
+	if _, err := sem.Pipelines[0].Compile(); err == nil {
+		t.Fatal("非法 style 应编译失败")
+	}
+}
+
 // 单步的 on_error=... 覆盖段落级默认。
 func TestPipelineSpec_StepOverridesOnError(t *testing.T) {
 	sem := mustSem(t, `[pipeline:clean]

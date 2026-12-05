@@ -54,7 +54,15 @@ func decodePreviewNodes(raw json.RawMessage) (model.NodeList, error) {
 	if len(nodes) == 0 {
 		return nil, errors.New("至少需要一个测试节点")
 	}
-	return model.NewNodeList(nodes, "preview"), nil
+	out := make(model.NodeList, len(nodes))
+	for i, raw := range nodes {
+		source := "preview"
+		if v, ok := raw["source"].(string); ok && strings.TrimSpace(v) != "" {
+			source = strings.TrimSpace(v)
+		}
+		out[i] = model.NodeFromRaw(raw, source)
+	}
+	return out, nil
 }
 
 func previewJSON(v any) json.RawMessage {
