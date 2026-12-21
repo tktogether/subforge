@@ -155,6 +155,10 @@ func TestRemoveRuleSourceRestoresManifestOnBindingFailure(t *testing.T) {
 		`CREATE TRIGGER block_profile_update BEFORE UPDATE ON profiles BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
 		t.Fatalf("创建触发器: %v", err)
 	}
+	origManifest, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读原始 manifest: %v", err)
+	}
 	_, err = m.RemoveRuleSource(ctx, "a")
 	if err == nil || !errors.Is(err, ErrRuleSourceRenameInternal) {
 		t.Fatalf("清理失败应返回内部错误，实际 %v", err)
@@ -165,6 +169,15 @@ func TestRemoveRuleSourceRestoresManifestOnBindingFailure(t *testing.T) {
 	}
 	if len(mf.Sources) != 2 {
 		t.Errorf("清单未恢复，源数 = %d", len(mf.Sources))
+	}
+	// SaveManifest 写入前会把原 2 源清单备成 .bak；回滚写回时 backup=false，
+	// 因此 .bak 必须保持原 2 源清单，不得被覆写为失败中间态（仅剩 b）。
+	gotBak, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatalf("读 .bak: %v", err)
+	}
+	if string(gotBak) != string(origManifest) {
+		t.Errorf("回滚不应把失败态覆写进 .bak：got=%q want=%q", string(gotBak), string(origManifest))
 	}
 }
 

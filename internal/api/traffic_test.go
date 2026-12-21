@@ -697,17 +697,15 @@ func TestAPIAirportsRefreshWithRulesTruthyVariants(t *testing.T) {
 	}
 }
 
-// TestAPIAirportsRefreshWithRulesImportFailureDoesNotFailRefresh 单机场导入失败只记 err，整体仍 200。
+// TestAPIAirportsRefreshWithRulesImportFailureDoesNotFailRefresh 单机场导入失败只记 err，整体仍 200（且上游仅请求 1 次）。
 func TestAPIAirportsRefreshWithRulesImportFailureDoesNotFailRefresh(t *testing.T) {
 	ts, mgr, _ := newTrafficTestServer(t)
 	var calls int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if atomic.AddInt32(&calls, 1) == 1 {
-			w.Header().Set("Subscription-Userinfo", "upload=10; download=20; total=100; expire=1700000000")
-			_, _ = w.Write([]byte(rulesClashYAML))
-			return
-		}
-		w.WriteHeader(http.StatusInternalServerError)
+		atomic.AddInt32(&calls, 1)
+		w.Header().Set("Subscription-Userinfo", "upload=10; download=20; total=100; expire=1700000000")
+		// 流量头合法使刷新成功，但正文无法被 DecodeSource 解析以触发导入失败。
+		_, _ = w.Write([]byte("proxies: [not-valid-yaml"))
 	}))
 	defer up.Close()
 	if _, err := mgr.AddAirport(t.Context(), "机场F", up.URL, "", true); err != nil {
@@ -716,6 +714,9 @@ func TestAPIAirportsRefreshWithRulesImportFailureDoesNotFailRefresh(t *testing.T
 	status, _, body := uiPostJSON(t, ts, "/api/airports/refresh?with_rules=1", "")
 	if status != http.StatusOK {
 		t.Fatalf("导入失败不应让整体非 200: status=%d body=%s", status, body)
+	}
+	if gotCalls := atomic.LoadInt32(&calls); gotCalls != 1 {
+		t.Fatalf("with_rules=1 上游应仅被请求 1 次，实际 %d", gotCalls)
 	}
 	var got refreshWithImports
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
@@ -824,5 +825,158 @@ func TestImportRulesAfterRefreshMissingAirport(t *testing.T) {
 	}
 	if got[0]["err"] == "" {
 		t.Fatalf("不存在的机场应记 err，got=%v", got[0])
+	}
+}
+
+// TestRefreshAirportUpdatesSourceCacheAndBumpsArtifactVersion 验证节点刷新同步更新 source_cache、
+// bump ArtifactVersion、with_rules=1 仅拉取 1 次上游，且 /subscribe 立即返回新节点与新 ETag。
+func TestRefreshAirportUpdatesSourceCacheAndBumpsArtifactVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		withRules bool
+	}{
+		{name: "without_rules", withRules: false},
+		{name: "with_rules", withRules: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, mgr, _ := newTrafficTestServer(t)
+			ctx := t.Context()
+
+			const yaml1 = "proxies:\n" +
+				"  - {name: 节点一, type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p1}\n" +
+				"rules:\n" +
+				"  - DOMAIN-SUFFIX,example.com,DIRECT\n"
+			const yaml2 = "proxies:\n" +
+				"  - {name: 节点一, type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p1}\n" +
+				"  - {name: 节点二, type: ss, server: 2.2.2.2, port: 443, cipher: aes-128-gcm, password: p2}\n" +
+				"rules:\n" +
+				"  - DOMAIN-SUFFIX,example.com,DIRECT\n"
+
+			var payload atomic.Value
+			payload.Store(yaml1)
+			var calls atomic.Int32
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Subscription-Userinfo", "upload=10; download=20; total=100; expire=1700000000")
+				_, _ = w.Write([]byte(payload.Load().(string)))
+			}))
+			t.Cleanup(up.Close)
+
+			a, err := mgr.AddAirport(ctx, "机场闭环", up.URL, "", true)
+			if err != nil {
+				t.Fatalf("AddAirport: %v", err)
+			}
+			const tok = "tok-refresh-loop"
+			if err := mgr.CreateSubToken(ctx, tok, "闭环令牌", "", "", "", "", ""); err != nil {
+				t.Fatalf("CreateSubToken: %v", err)
+			}
+
+			// 初始请求 /subscribe 生成并缓存产物（1 个节点）。
+			st1, hdr1, body1 := uiGet(t, ts, "/subscribe?token="+tok)
+			if st1 != http.StatusOK {
+				t.Fatalf("initial /subscribe status=%d body=%s", st1, body1)
+			}
+			if !strings.Contains(body1, "节点一") || strings.Contains(body1, "节点二") {
+				t.Fatalf("initial body 应只含节点一: %s", body1)
+			}
+			etag1 := hdr1.Get("ETag")
+			if etag1 == "" {
+				t.Fatalf("initial /subscribe 缺少 ETag")
+			}
+
+			// 再次请求命中缓存。
+			stHit, _, _ := uiGet(t, ts, "/subscribe?token="+tok)
+			if stHit != http.StatusOK {
+				t.Fatalf("cached /subscribe status=%d", stHit)
+			}
+
+			verBefore, err := mgr.ArtifactVersion(ctx)
+			if err != nil {
+				t.Fatalf("ArtifactVersion before: %v", err)
+			}
+
+			// 上游新增第 2 个节点（规则不变），重置计数。
+			payload.Store(yaml2)
+			calls.Store(0)
+
+			path := "/api/airports/" + strconv.FormatInt(a.ID, 10) + "/refresh"
+			if tc.withRules {
+				path += "?with_rules=1"
+			}
+			stRef, _, bodyRef := uiPostJSON(t, ts, path, "")
+			if stRef != http.StatusOK {
+				t.Fatalf("refresh status=%d body=%s", stRef, bodyRef)
+			}
+
+			// ① 上游仅被拉取 1 次
+			if gotCalls := calls.Load(); gotCalls != 1 {
+				t.Fatalf("上游被请求 %d 次，期望恰好 1 次", gotCalls)
+			}
+			// ② source_cache 已含第 2 个节点
+			cached, _, ok, err := mgr.GetSourceCache(ctx, up.URL)
+			if err != nil || !ok {
+				t.Fatalf("GetSourceCache: ok=%v err=%v", ok, err)
+			}
+			if !strings.Contains(string(cached), "节点二") {
+				t.Fatalf("source_cache 未含节点二: %s", string(cached))
+			}
+			// ③ ArtifactVersion 已递增
+			verAfter, err := mgr.ArtifactVersion(ctx)
+			if err != nil {
+				t.Fatalf("ArtifactVersion after: %v", err)
+			}
+			if verAfter <= verBefore {
+				t.Fatalf("ArtifactVersion 未递增: before=%d after=%d", verBefore, verAfter)
+			}
+			// ④ 紧接着请求 /subscribe 立即返回含第 2 个节点的订阅且 ETag 变更
+			st2, hdr2, body2 := uiGet(t, ts, "/subscribe?token="+tok)
+			if st2 != http.StatusOK {
+				t.Fatalf("after refresh /subscribe status=%d body=%s", st2, body2)
+			}
+			if !strings.Contains(body2, "节点二") {
+				t.Fatalf("刷新后 /subscribe 未含节点二: %s", body2)
+			}
+			etag2 := hdr2.Get("ETag")
+			if etag2 == "" || etag2 == etag1 {
+				t.Fatalf("刷新后 ETag 应变更: etag1=%q etag2=%q", etag1, etag2)
+			}
+		})
+	}
+}
+
+// TestImportAndPreviewUseAirportOutboundNode 验证 import-rules 与 preview-process 传入机场 OutboundNode。
+func TestImportAndPreviewUseAirportOutboundNode(t *testing.T) {
+	ts, mgr, srv := newTrafficTestServer(t)
+	ctx := t.Context()
+
+	var gotOutbounds []string
+	srv.engine.Fetcher.ClientFor = func(_ context.Context, outbound string) (*http.Client, error) {
+		gotOutbounds = append(gotOutbounds, outbound)
+		return http.DefaultClient, nil
+	}
+	up := rulesUpstream(t)
+	a, err := mgr.AddAirport(ctx, "机场出网", up.URL, "", true)
+	if err != nil {
+		t.Fatalf("AddAirport: %v", err)
+	}
+	if err := mgr.SetAirportOutboundNode(ctx, a.ID, "direct"); err != nil {
+		t.Fatalf("SetAirportOutboundNode: %v", err)
+	}
+
+	st1, _, b1 := uiPostJSON(t, ts, "/api/airports/"+strconv.FormatInt(a.ID, 10)+"/import-rules", `{}`)
+	if st1 != http.StatusOK {
+		t.Fatalf("import-rules status=%d body=%s", st1, b1)
+	}
+	if len(gotOutbounds) != 1 || gotOutbounds[0] != "direct" {
+		t.Fatalf("import-rules 出网参数 = %v, want [direct]", gotOutbounds)
+	}
+
+	gotOutbounds = nil
+	st2, _, b2 := uiPostJSON(t, ts, "/api/airports/"+strconv.FormatInt(a.ID, 10)+"/preview-process", `{}`)
+	if st2 != http.StatusOK {
+		t.Fatalf("preview-process status=%d body=%s", st2, b2)
+	}
+	if len(gotOutbounds) != 1 || gotOutbounds[0] != "direct" {
+		t.Fatalf("preview-process 出网参数 = %v, want [direct]", gotOutbounds)
 	}
 }

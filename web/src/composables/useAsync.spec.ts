@@ -109,4 +109,69 @@ describe('useAsync', () => {
     expect(state.data.value).toBe('ok')
     expect(state.loading.value).toBe(false)
   })
+
+  it('seq 守卫 + 自动 abort：晚到的旧响应不覆盖新响应，也不提前结束新 loading', async () => {
+    const signals: AbortSignal[] = []
+    const resolvers: Array<(v: string) => void> = []
+    const state = useAsync<string>((signal) => {
+      if (signal) signals.push(signal)
+      return new Promise<string>((resolve) => {
+        resolvers.push(resolve)
+      })
+    })
+
+    const p1 = state.load()
+    const p2 = state.load()
+    expect(signals[0].aborted).toBe(true)
+    expect(signals[1].aborted).toBe(false)
+
+    resolvers[0]('stale')
+    await p1
+    expect(state.loading.value).toBe(true)
+    expect(state.data.value).toBeNull()
+
+    resolvers[1]('fresh')
+    await p2
+    expect(state.loading.value).toBe(false)
+    expect(state.data.value).toBe('fresh')
+  })
+
+  it('有旧数据时重拉 refreshing=true，完成后复原；失败写入 detail', async () => {
+    let n = 0
+    let resolveSecond!: (v: string) => void
+    const state = useAsync<string>(() => {
+      n++
+      if (n === 1) return Promise.resolve('initial')
+      if (n === 2) return new Promise<string>((r) => { resolveSecond = r })
+      return Promise.reject(new HttpError(500, '{"error":"挂了","detail":"stack trace"}'))
+    })
+
+    const p1 = state.load()
+    expect(state.refreshing.value).toBe(false)
+    await p1
+    expect(state.data.value).toBe('initial')
+
+    const p2 = state.load()
+    expect(state.loading.value).toBe(true)
+    expect(state.refreshing.value).toBe(true)
+    resolveSecond('updated')
+    await p2
+    expect(state.refreshing.value).toBe(false)
+    expect(state.data.value).toBe('updated')
+
+    await state.load()
+    expect(state.error.value).toBe('HTTP 500: 挂了')
+    expect(state.detail.value).toBe('stack trace')
+  })
+
+  it('AbortError 被静默跳过不写入 error', async () => {
+    const state = useAsync<string>(async () => {
+      const err = new Error('aborted')
+      err.name = 'AbortError'
+      throw err
+    })
+    await state.load()
+    expect(state.error.value).toBe('')
+    expect(state.loading.value).toBe(false)
+  })
 })

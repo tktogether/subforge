@@ -9,20 +9,46 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"os"
 	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
+// CurrentSchemaVersion 是当前数据库 schema 版本（存于 SQLite PRAGMA user_version）。
+const CurrentSchemaVersion = 1
+
 // DB 是数据库连接池的封装。
 type DB struct {
-	db *sql.DB
+	db     *sql.DB
+	dbPath string
 }
 
-// Open 打开（或创建）SQLite 数据库，执行 WAL 模式与建表。
+// Open 打开（或创建）SQLite 数据库，注入 DSN 级 PRAGMA、执行 WAL 模式与建表，并收敛文件权限。
 func Open(dsn string) (*DB, error) {
-	db, err := sql.Open("sqlite", dsn)
+	preDSN, dbPath := prepareSQLiteDSNWithMode(dsn, false)
+	// 迁移前安全检查：先以不带 journal_mode(WAL) 的连接打开已有非空老库，
+	// 避免在生成 .pre-migrate.bak 之前提前改写 journal_mode 或产生 -wal/-shm。
+	if dbPath != "" {
+		if info, serr := os.Stat(dbPath); serr == nil && !info.IsDir() && info.Size() > 0 {
+			preDB, perr := sql.Open("sqlite", preDSN)
+			if perr != nil {
+				return nil, fmt.Errorf("打开 SQLite 预检查: %w", perr)
+			}
+			preDB.SetMaxOpenConns(1)
+			preDB.SetMaxIdleConns(1)
+			berr := preMigrateBackupIfNeeded(preDB, dbPath)
+			_ = preDB.Close()
+			if berr != nil {
+				return nil, fmt.Errorf("迁移前备份: %w", berr)
+			}
+		}
+	}
+
+	finalDSN, dbPath := prepareSQLiteDSN(dsn)
+	db, err := sql.Open("sqlite", finalDSN)
 	if err != nil {
 		return nil, fmt.Errorf("打开 SQLite: %w", err)
 	}
@@ -44,7 +70,81 @@ func Open(dsn string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("建表: %w", err)
 	}
-	return &DB{db: db}, nil
+	tightenSQLitePerms(dbPath)
+	return &DB{db: db, dbPath: dbPath}, nil
+}
+
+// prepareSQLiteDSN 为 DSN 安全注入连接级 _pragma（避免重复追加），并返回非内存库的文件路径。
+func prepareSQLiteDSN(dsn string) (string, string) {
+	return prepareSQLiteDSNWithMode(dsn, true)
+}
+
+func prepareSQLiteDSNWithMode(dsn string, withWAL bool) (string, string) {
+	trimmed := strings.TrimSpace(dsn)
+	lower := strings.ToLower(trimmed)
+	if trimmed == "" || trimmed == ":memory:" || strings.HasPrefix(lower, "file::memory:") {
+		return injectSQLitePragmas(trimmed, []string{"busy_timeout(5000)", "foreign_keys(1)"}), ""
+	}
+	base, query, _ := strings.Cut(trimmed, "?")
+	lowerBase := strings.ToLower(base)
+	if strings.Contains(lowerBase, "mode=memory") || strings.Contains(strings.ToLower(query), "mode=memory") {
+		return injectSQLitePragmas(trimmed, []string{"busy_timeout(5000)", "foreign_keys(1)"}), ""
+	}
+	fp := base
+	if strings.HasPrefix(lowerBase, "file:") {
+		if u, err := url.Parse(base); err == nil && u.Path != "" {
+			fp = u.Path
+		} else {
+			fp = strings.TrimPrefix(base, "file:")
+		}
+		// Windows URI 形态 file:///C:/data/subforge.db 解析出的 Path 为 "/C:/data/subforge.db"，剥离前导斜杠。
+		if len(fp) >= 3 && fp[0] == '/' && ((fp[1] >= 'A' && fp[1] <= 'Z') || (fp[1] >= 'a' && fp[1] <= 'z')) && fp[2] == ':' {
+			fp = fp[1:]
+		}
+	}
+	pragmas := []string{"busy_timeout(5000)", "foreign_keys(1)"}
+	if withWAL {
+		pragmas = append(pragmas, "journal_mode(WAL)", "journal_size_limit(67108864)")
+	}
+	return injectSQLitePragmas(trimmed, pragmas), fp
+}
+
+func injectSQLitePragmas(dsn string, wanted []string) string {
+	base, query, hasQuery := strings.Cut(dsn, "?")
+	params := url.Values{}
+	if hasQuery && query != "" {
+		if parsed, err := url.ParseQuery(query); err == nil {
+			params = parsed
+		}
+	}
+	present := make(map[string]bool, len(params["_pragma"]))
+	for _, p := range params["_pragma"] {
+		name := strings.ToLower(strings.TrimSpace(strings.SplitN(p, "(", 2)[0]))
+		name = strings.TrimSpace(strings.SplitN(name, "=", 2)[0])
+		present[name] = true
+	}
+	for _, w := range wanted {
+		name := strings.ToLower(strings.TrimSpace(strings.SplitN(w, "(", 2)[0]))
+		if !present[name] {
+			params.Add("_pragma", w)
+		}
+	}
+	if len(params) == 0 {
+		return base
+	}
+	return base + "?" + params.Encode()
+}
+
+// tightenSQLitePerms 尽力收敛数据库及其 WAL/SHM 文件权限为 0600（POSIX 有效，Windows 下忽略错误）。
+func tightenSQLitePerms(dbPath string) {
+	if dbPath == "" {
+		return
+	}
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if _, err := os.Stat(p); err == nil {
+			_ = os.Chmod(p, 0o600)
+		}
+	}
 }
 
 // Close 关闭数据库连接。
@@ -1109,6 +1209,9 @@ func migrate(db *sql.DB) error {
 	if _, err := db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_rule_providers_source_name ON rule_providers(source, name) WHERE source <> ''"); err != nil {
 		return fmt.Errorf("创建 idx_rule_providers_source_name: %w", err)
 	}
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d;", CurrentSchemaVersion)); err != nil {
+		return fmt.Errorf("设置 user_version: %w", err)
+	}
 	return nil
 }
 
@@ -1706,4 +1809,29 @@ func (d *DB) PutSourceCache(ctx context.Context, url string, content []byte) err
 			"ON CONFLICT(url) DO UPDATE SET content = excluded.content, fetched_at = excluded.fetched_at",
 		url, content, time.Now().Unix())
 	return err
+}
+
+// DeleteSourceCache 删除指定 URL 的机场原文缓存。
+func (d *DB) DeleteSourceCache(ctx context.Context, url string) error {
+	_, err := d.db.ExecContext(ctx, "DELETE FROM source_cache WHERE url = ?", url)
+	return err
+}
+
+// CountOrphanSourceCache 统计不再被任何机场引用的孤儿原文缓存条数。
+func (d *DB) CountOrphanSourceCache(ctx context.Context) (int64, error) {
+	var n int64
+	err := d.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM source_cache WHERE url NOT IN (SELECT DISTINCT subscription_url FROM airports WHERE subscription_url <> '')").
+		Scan(&n)
+	return n, err
+}
+
+// PruneSourceCache 删除不再被任何机场引用的孤儿原文缓存，返回删除行数。
+func (d *DB) PruneSourceCache(ctx context.Context) (int64, error) {
+	res, err := d.db.ExecContext(ctx,
+		"DELETE FROM source_cache WHERE url NOT IN (SELECT DISTINCT subscription_url FROM airports WHERE subscription_url <> '')")
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

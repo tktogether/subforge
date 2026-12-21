@@ -438,3 +438,46 @@ func TestEngine_SourcePipelineFailureIsIsolated(t *testing.T) {
 		t.Fatalf("好来源节点应保留:\n%s", res.Body)
 	}
 }
+
+// TestEnginePrefetchCallsOnSourceChanged 验证 prefetchSources TTL 过期拉到新内容时触发 OnSourceChanged，内容相同不触发。
+func TestEnginePrefetchCallsOnSourceChanged(t *testing.T) {
+	var body atomic.Value
+	body.Store(ssLink("10.0.0.1", 8388, "N-1") + "\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body.Load().(string)))
+	}))
+	t.Cleanup(srv.Close)
+
+	e := newEngine(t)
+	var called atomic.Int32
+	e.OnSourceChanged = func(context.Context) {
+		called.Add(1)
+	}
+	cache := newMemSourceCache()
+	units := []Source{{Name: "A", URLs: []string{srv.URL}}}
+
+	// 1) 无旧缓存：拉取成功写缓存 -> 触发 1 次。
+	e.prefetchSources(context.Background(), units, nil, cache, 5*time.Minute)
+	if got := called.Load(); got != 1 {
+		t.Fatalf("无旧缓存拉取后 OnSourceChanged = %d, want 1", got)
+	}
+
+	// 2) TTL 过期但内容相同 -> 不触发。
+	item := cache.entries[srv.URL]
+	item.at = time.Now().Add(-10 * time.Minute)
+	cache.entries[srv.URL] = item
+	e.prefetchSources(context.Background(), units, nil, cache, 5*time.Minute)
+	if got := called.Load(); got != 1 {
+		t.Fatalf("内容未变拉取后 OnSourceChanged = %d, want 1", got)
+	}
+
+	// 3) TTL 过期且内容变化 -> 再触发 1 次。
+	item = cache.entries[srv.URL]
+	item.at = time.Now().Add(-10 * time.Minute)
+	cache.entries[srv.URL] = item
+	body.Store(ssLink("10.0.0.1", 8388, "N-1") + "\n" + ssLink("10.0.0.2", 8388, "N-2") + "\n")
+	e.prefetchSources(context.Background(), units, nil, cache, 5*time.Minute)
+	if got := called.Load(); got != 2 {
+		t.Fatalf("内容变化拉取后 OnSourceChanged = %d, want 2", got)
+	}
+}

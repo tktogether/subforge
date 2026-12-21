@@ -9,7 +9,9 @@ package subforge
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -159,6 +161,10 @@ func (m *Manager) AddAirport(ctx context.Context, name, subscriptionURL, remarks
 
 // UpdateAirport 更新订阅。
 func (m *Manager) UpdateAirport(ctx context.Context, id int64, name, subscriptionURL, remarks string, enabled bool) (*Airport, error) {
+	var oldURL string
+	if prev, gerr := m.GetAirport(ctx, id); gerr == nil && prev != nil {
+		oldURL = prev.SubscriptionURL
+	}
 	_, err := m.db.Raw().ExecContext(ctx,
 		"UPDATE airports SET name = ?, subscription_url = ?, remarks = ?, enabled = ?, updated_at = ? WHERE id = ?",
 		name, subscriptionURL, remarks, enabled, time.Now(), id)
@@ -166,6 +172,131 @@ func (m *Manager) UpdateAirport(ctx context.Context, id int64, name, subscriptio
 		return nil, err
 	}
 	m.touchArtifacts(ctx)
+	if oldURL != "" && oldURL != subscriptionURL {
+		if _, perr := m.db.PruneSourceCache(ctx); perr != nil {
+			log.Printf("[subforge] UpdateAirport 清理孤儿 source_cache 失败: %v", perr)
+		}
+	}
+	return m.GetAirport(ctx, id)
+}
+
+// AirportPatch 描述机场的原子部分更新参数；nil 字段保持原值。
+type AirportPatch struct {
+	Name            *string
+	SubscriptionURL *string
+	Remarks         *string
+	Enabled         *bool
+	Pipeline        *string
+	FailurePolicy   *string
+	OutboundNode    *string
+}
+
+// PatchAirport 在单一事务内原子应用机场的所有部分更新字段，提交后仅触发一次产物失效。
+func (m *Manager) PatchAirport(ctx context.Context, id int64, patch AirportPatch) (*Airport, error) {
+	if patch.FailurePolicy != nil {
+		p, err := NormalizeAirportFailurePolicy(*patch.FailurePolicy)
+		if err != nil {
+			return nil, err
+		}
+		patch.FailurePolicy = &p
+	}
+	if patch.OutboundNode != nil {
+		v, err := NormalizeOutboundNode(*patch.OutboundNode)
+		if err != nil {
+			return nil, err
+		}
+		patch.OutboundNode = &v
+	}
+
+	tx, err := m.db.Raw().BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		oldURL string
+		cur    Airport
+	)
+	if err := tx.QueryRowContext(ctx,
+		"SELECT id, name, subscription_url, COALESCE(remarks,''), enabled, failure_policy, outbound_node FROM airports WHERE id = ?",
+		id).Scan(&cur.ID, &cur.Name, &cur.SubscriptionURL, &cur.Remarks, &cur.Enabled, &cur.FailurePolicy, &cur.OutboundNode); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("订阅 %d 不存在", id)
+		}
+		return nil, err
+	}
+	oldURL = cur.SubscriptionURL
+	newName := cur.Name
+	newURL := cur.SubscriptionURL
+	newRemarks := cur.Remarks
+	newEnabled := cur.Enabled
+	newPolicy := cur.FailurePolicy
+	newOutbound := cur.OutboundNode
+	now := time.Now()
+	airportChanged := false
+	mutated := false
+
+	if patch.Name != nil {
+		newName = *patch.Name
+		airportChanged = true
+	}
+	if patch.SubscriptionURL != nil {
+		newURL = *patch.SubscriptionURL
+		airportChanged = true
+	}
+	if patch.Remarks != nil {
+		newRemarks = *patch.Remarks
+		airportChanged = true
+	}
+	if patch.Enabled != nil {
+		newEnabled = *patch.Enabled
+		airportChanged = true
+	}
+	if patch.FailurePolicy != nil {
+		newPolicy = *patch.FailurePolicy
+		airportChanged = true
+	}
+	if patch.OutboundNode != nil {
+		newOutbound = *patch.OutboundNode
+		airportChanged = true
+	}
+	if airportChanged {
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE airports SET name = ?, subscription_url = ?, remarks = ?, enabled = ?, failure_policy = ?, outbound_node = ?, updated_at = ? WHERE id = ?",
+			newName, newURL, newRemarks, newEnabled, newPolicy, newOutbound, now, id); err != nil {
+			return nil, err
+		}
+		mutated = true
+	}
+	if patch.Pipeline != nil {
+		pipe := strings.TrimSpace(*patch.Pipeline)
+		sourceKey := AirportSourceKey(id)
+		if pipe == "" {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM source_pipelines WHERE source_key = ?", sourceKey); err != nil {
+				return nil, err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO source_pipelines (source_key, pipeline, updated_at) VALUES (?, ?, ?) "+
+					"ON CONFLICT(source_key) DO UPDATE SET pipeline = excluded.pipeline, updated_at = excluded.updated_at",
+				sourceKey, pipe, now); err != nil {
+				return nil, err
+			}
+		}
+		mutated = true
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if mutated {
+		m.touchArtifacts(ctx)
+	}
+	if oldURL != "" && oldURL != newURL {
+		if _, perr := m.db.PruneSourceCache(ctx); perr != nil {
+			log.Printf("[subforge] PatchAirport 清理孤儿 source_cache 失败: %v", perr)
+		}
+	}
 	return m.GetAirport(ctx, id)
 }
 
@@ -259,7 +390,11 @@ func (m *Manager) DeleteAirport(ctx context.Context, id int64) error {
 	if _, err := m.db.Raw().ExecContext(ctx, "DELETE FROM airports WHERE id = ?", id); err != nil {
 		return err
 	}
-	return m.db.SetSourcePipeline(ctx, AirportSourceKey(id), "")
+	err := m.db.SetSourcePipeline(ctx, AirportSourceKey(id), "")
+	if _, perr := m.db.PruneSourceCache(ctx); perr != nil {
+		log.Printf("[subforge] DeleteAirport 清理孤儿 source_cache 失败: %v", perr)
+	}
+	return err
 }
 
 // UpdateAirportTraffic 回写一次流量采集结果。

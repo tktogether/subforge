@@ -335,3 +335,240 @@ describe('default tokenProvider (fresh module)', () => {
     expect(headers['X-Token']).toBeUndefined()
   })
 })
+
+describe('request hardening (Task 6)', () => {
+  beforeEach(() => {
+    setTokenProvider(() => '')
+    setUnauthorizedHandler(() => {})
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('超时触发中文 TimeoutError 并中止 fetch signal', async () => {
+    vi.useFakeTimers()
+    let capturedSignal: AbortSignal | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((_url: string, init: RequestInit) => {
+        capturedSignal = init.signal ?? undefined
+        return new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            const abortErr = new Error('aborted')
+            abortErr.name = 'AbortError'
+            reject(abortErr)
+          })
+        })
+      }),
+    )
+
+    const p = request('GET', '/slow', { timeoutMs: 30000 })
+    const assertion = expect(p).rejects.toMatchObject({
+      name: 'TimeoutError',
+      message: '请求超时（30s），请重试',
+    })
+    await vi.advanceTimersByTimeAsync(30000)
+    await assertion
+    expect(capturedSignal?.aborted).toBe(true)
+  })
+
+  it('外部 signal 取消时保留 AbortError，不误报为超时', async () => {
+    const ext = new AbortController()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((_url: string, init: RequestInit) => {
+        return new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            const abortErr = new Error('user cancelled')
+            abortErr.name = 'AbortError'
+            reject(abortErr)
+          })
+        })
+      }),
+    )
+
+    const p = request('GET', '/cancel', { signal: ext.signal, timeoutMs: 5000 })
+    ext.abort()
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('网络错误 TypeError 翻译为中文提示', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    await expect(request('GET', '/offline')).rejects.toThrow('网络连接失败，请检查服务是否在线')
+  })
+
+  it('Content-Type 为 application/json 但响应非合法 JSON 时抛出 HttpError', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        mockResponse({ ok: true, status: 200, text: '{not-json', contentType: 'application/json' }),
+      ),
+    )
+    await expect(request('GET', '/bad-json')).rejects.toMatchObject({
+      name: 'HttpError',
+      status: 200,
+      message: 'HTTP 200: 响应格式错误（非合法 JSON）',
+    })
+  })
+
+  it('错误响应从 X-Request-ID 头提取 requestId，detail 为空时并入 detail', async () => {
+    const headers = new Headers()
+    headers.set('X-Request-ID', 'req-hdr-123')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 502,
+        statusText: '',
+        headers,
+        text: async () => '',
+      } as unknown as Response),
+    )
+    let caught: unknown
+    try {
+      await request('GET', '/err')
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).toBeInstanceOf(HttpError)
+    const err = caught as HttpError
+    expect(err.requestId).toBe('req-hdr-123')
+    expect(err.detail).toBe('请求 ID: req-hdr-123')
+  })
+
+  it('JSON 错误体含 request_id 且无 header 时也可提取到 HttpError.requestId', () => {
+    const err = new HttpError(500, '{"error":"boom","request_id":"req-body-9"}')
+    expect(err.requestId).toBe('req-body-9')
+    expect(err.detail).toBe('{"error":"boom","request_id":"req-body-9"}')
+  })
+
+  it('api.blob 支持 X-Token、Blob 返回、401 回调、超时、取消、网络错误与透传', async () => {
+    const unauth = vi.fn()
+    setTokenProvider(() => 'tok-blob')
+    setUnauthorizedHandler(unauth)
+    const blob = new Blob(['sqlite-bytes'])
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      blob: async () => blob,
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const got = await api.blob('/api/backup')
+    expect(got).toBe(blob)
+    expect((fetchMock.mock.calls[0][1].headers as Record<string, string>)['X-Token']).toBe('tok-blob')
+
+    // 401
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 401, headers: new Headers(), text: async () => 'unauth' })
+    await expect(api.blob('/api/backup')).rejects.toMatchObject({ status: 401 })
+    expect(unauth).toHaveBeenCalledTimes(1)
+
+    // 网络错误 & 普通错误透传
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(api.blob('/api/backup')).rejects.toThrow('网络连接失败')
+    fetchMock.mockRejectedValueOnce(new Error('raw-blob-err'))
+    await expect(api.blob('/api/backup')).rejects.toThrow('raw-blob-err')
+
+    // 外部 signal 取消
+    const ext = new AbortController()
+    ext.abort(new Error('stop'))
+    fetchMock.mockRejectedValueOnce(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+    await expect(api.blob('/api/backup', { signal: ext.signal })).rejects.toMatchObject({ name: 'AbortError' })
+
+    // 非 Error 的 Abort 拒绝
+    const ext2 = new AbortController()
+    ext2.abort()
+    fetchMock.mockRejectedValueOnce('cancelled')
+    await expect(api.blob('/api/backup', { signal: ext2.signal })).rejects.toMatchObject({ name: 'AbortError' })
+
+    // 超时
+    vi.useFakeTimers()
+    fetchMock.mockImplementationOnce((_u: string, init: RequestInit) => new Promise((_res, rej) => {
+      init.signal?.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+    }))
+    const bp = api.blob('/api/backup', { timeoutMs: 100 })
+    const bAssert = expect(bp).rejects.toMatchObject({ name: 'TimeoutError' })
+    await vi.advanceTimersByTimeAsync(100)
+    await bAssert
+  })
+
+  it('api.upload 支持 X-Token、空响应、非法 JSON、401、超时、取消、网络错误与透传', async () => {
+    const unauth = vi.fn()
+    setTokenProvider(() => 'tok-up')
+    setUnauthorizedHandler(unauth)
+    const fd = new FormData()
+    fd.append('file', new Blob(['abc']), 'snap.db')
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      text: async () => '{"ok":true}',
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await api.upload('/api/backup/verify', fd)).toEqual({ ok: true })
+    expect((fetchMock.mock.calls[0][1].headers as Record<string, string>)['X-Token']).toBe('tok-up')
+
+    // 空响应
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, headers: new Headers(), text: async () => '' })
+    expect(await api.upload('/api/backup/verify', fd)).toBeUndefined()
+
+    // 非法 JSON
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, headers: new Headers(), text: async () => '{bad' })
+    await expect(api.upload('/api/backup/verify', fd)).rejects.toMatchObject({ status: 200 })
+
+    // 401
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 401, headers: new Headers(), text: async () => 'no' })
+    await expect(api.upload('/api/backup/verify', fd)).rejects.toMatchObject({ status: 401 })
+    expect(unauth).toHaveBeenCalledTimes(1)
+
+    // 网络错误 & 普通错误透传
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(api.upload('/api/backup/verify', fd)).rejects.toThrow('网络连接失败')
+    fetchMock.mockRejectedValueOnce(new Error('raw-up-err'))
+    await expect(api.upload('/api/backup/verify', fd)).rejects.toThrow('raw-up-err')
+
+    // 外部 signal 取消（Error 与非 Error）
+    const ext = new AbortController()
+    ext.abort()
+    fetchMock.mockRejectedValueOnce(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+    await expect(api.upload('/api/backup/verify', fd, { signal: ext.signal })).rejects.toMatchObject({ name: 'AbortError' })
+    const ext2 = new AbortController()
+    ext2.abort()
+    fetchMock.mockRejectedValueOnce('cancelled')
+    await expect(api.upload('/api/backup/verify', fd, { signal: ext2.signal })).rejects.toMatchObject({ name: 'AbortError' })
+
+    // 超时
+    vi.useFakeTimers()
+    fetchMock.mockImplementationOnce((_u: string, init: RequestInit) => new Promise((_res, rej) => {
+      init.signal?.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+    }))
+    const up = api.upload('/api/backup/verify', fd, { timeoutMs: 100 })
+    const uAssert = expect(up).rejects.toMatchObject({ name: 'TimeoutError' })
+    await vi.advanceTimersByTimeAsync(100)
+    await uAssert
+  })
+
+  it('request 覆盖无 headers.get、Failed to fetch 非 TypeError、非 Error Abort 与未知错误透传', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      headers: undefined,
+      text: async () => 'err',
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(request('GET', '/no-hdr')).rejects.toMatchObject({ status: 500, requestId: undefined })
+
+    fetchMock.mockRejectedValueOnce(new Error('Failed to fetch'))
+    await expect(request('GET', '/net-msg')).rejects.toThrow('网络连接失败')
+
+    const ext = new AbortController()
+    ext.abort()
+    fetchMock.mockRejectedValueOnce('plain-abort')
+    await expect(request('GET', '/plain-abort', { signal: ext.signal })).rejects.toMatchObject({ name: 'AbortError' })
+
+    fetchMock.mockRejectedValueOnce(new Error('other-boom'))
+    await expect(request('GET', '/other-boom')).rejects.toThrow('other-boom')
+  })
+})

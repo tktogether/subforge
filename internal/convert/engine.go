@@ -4,6 +4,7 @@
 package convert
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -59,6 +60,9 @@ type Engine struct {
 	// 只有 ref= 的步骤报「脚本步骤需要脚本库支持」，src= 内联脚本照常跑（CLI 零迁移）。
 	// 没有它，网页「脚本」页建出来的脚本在转换/订阅链路里 100% 不可用。
 	ScriptResolver config.ScriptResolver
+	// OnSourceChanged 在 prefetchSources 写回 source_cache 且内容变化（无旧缓存或字节不等）时
+	// 于整批写完后最多调用一次，供上层 bump 产物版本并唤醒后台重建器。
+	OnSourceChanged func(ctx context.Context)
 }
 
 // Result 是一次转换的产物。
@@ -394,8 +398,12 @@ func (p Params) sourceUnits() []Source {
 func (e *Engine) prefetchSources(ctx context.Context, units []Source, auth map[string]string, cache SourceCache, ttl time.Duration) [][]fetch.Result {
 	out := make([][]fetch.Result, len(units))
 	var (
-		refs  []fetch.Source
-		slots [][2]int
+		refs      []fetch.Source
+		slots     [][2]int
+		oldCached []struct {
+			content  []byte
+			hadCache bool
+		}
 	)
 	now := time.Now()
 	for ui, unit := range units {
@@ -406,27 +414,45 @@ func (e *Engine) prefetchSources(ctx context.Context, units []Source, auth map[s
 				continue
 			}
 			src := fetch.Source{Name: sourceName(u), URL: u, Auth: auth, Outbound: unit.Outbound}
+			var prevContent []byte
+			var hadCache bool
 			// 间隔内直接复用缓存：缓存读取失败按未命中处理，不影响本次拉取。
 			if cache != nil && ttl > 0 {
-				if content, at, ok, cerr := cache.GetSourceCache(ctx, u); cerr == nil && ok && now.Sub(at) < ttl {
-					out[ui][i] = fetch.Result{Source: src, Content: content, FromCache: true, Size: len(content)}
-					continue
+				if content, at, ok, cerr := cache.GetSourceCache(ctx, u); cerr == nil && ok {
+					if now.Sub(at) < ttl {
+						out[ui][i] = fetch.Result{Source: src, Content: content, FromCache: true, Size: len(content)}
+						continue
+					}
+					prevContent = content
+					hadCache = true
 				}
 			}
 			refs = append(refs, src)
 			slots = append(slots, [2]int{ui, i})
+			oldCached = append(oldCached, struct {
+				content  []byte
+				hadCache bool
+			}{content: prevContent, hadCache: hadCache})
 		}
 	}
 	if len(refs) == 0 {
 		return out
 	}
 	results, _ := e.Fetcher.Fetch(ctx, refs)
+	anyChanged := false
 	for i, res := range results {
 		out[slots[i][0]][slots[i][1]] = res
 		if cache != nil && ttl > 0 && res.Err == nil && len(res.Content) > 0 {
 			// 缓存写入失败不阻断本次转换。
-			_ = cache.PutSourceCache(ctx, res.Source.URL, res.Content)
+			if err := cache.PutSourceCache(ctx, res.Source.URL, res.Content); err == nil {
+				if !oldCached[i].hadCache || !bytes.Equal(oldCached[i].content, res.Content) {
+					anyChanged = true
+				}
+			}
 		}
+	}
+	if anyChanged && e.OnSourceChanged != nil {
+		e.OnSourceChanged(ctx)
 	}
 	return out
 }

@@ -108,6 +108,14 @@ func WithCache(c *Cache) Option {
 	return func(f *Fetcher) { f.cache = c }
 }
 
+// Cache 返回关联的磁盘缓存（未配置时为 nil）。
+func (f *Fetcher) Cache() *Cache {
+	if f == nil {
+		return nil
+	}
+	return f.cache
+}
+
 func (f *Fetcher) newClient() *http.Client {
 	redirects := f.cfg.Redirects
 	return &http.Client{
@@ -202,7 +210,7 @@ func (f *Fetcher) fetchOnce(ctx context.Context, src Source) (Result, error) {
 	}
 	// 部分机场按 UA 返回不同内容：Clash 内核标识可能只得到 node-only 精简版，
 	// 既没有流量头也没有规则。检测到这种形态后用 Clash.Meta 标识补取一次。
-	if res.Err == nil && strings.TrimSpace(res.SubscriptionUserinfo) == "" &&
+	if res.Err == nil && !res.FromCache && strings.TrimSpace(res.SubscriptionUserinfo) == "" &&
 		f.cfg.FallbackUserAgent != "" && f.cfg.UserAgent != f.cfg.FallbackUserAgent {
 		alt, altErr := f.fetchOnceWithUA(ctx, src, f.cfg.FallbackUserAgent, false, false)
 		if altErr == nil && (alt.SubscriptionUserinfo != "" || len(alt.Content) > len(res.Content)) {

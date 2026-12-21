@@ -114,3 +114,47 @@ func TestHandleAPIOverridePutNoPath(t *testing.T) {
 		t.Fatalf("code = %d, want 400", rec.Code)
 	}
 }
+
+func TestHandleAPIOverrideGetNoPath(t *testing.T) {
+	srv, _ := newCfgTestServer(t)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/override", nil)
+	srv.handleAPIOverride(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("code = %d, want 404", rec.Code)
+	}
+}
+
+func TestHandleAPIOverrideGetDirectory500(t *testing.T) {
+	srv, mgr := newCfgTestServer(t)
+	dir := t.TempDir()
+	seedConfig(t, mgr, overridePathKey, dir)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/override", nil)
+	srv.handleAPIOverride(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("code = %d, want 500", rec.Code)
+	}
+}
+
+func TestHandleAPIOverridePutBadJSON(t *testing.T) {
+	srv, _ := newCfgTestServer(t)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/override", strings.NewReader("{bad"))
+	srv.handleAPIOverride(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d, want 400", rec.Code)
+	}
+}
+
+func TestHandleAPIOverridePutINI(t *testing.T) {
+	srv, mgr := newCfgTestServer(t)
+	p := filepath.Join(t.TempDir(), "override.ini")
+	seedConfig(t, mgr, overridePathKey, p)
+	rec := httptest.NewRecorder()
+	req := mustJSONReq(t, http.MethodPut, map[string]any{"content": "; comment\n"})
+	srv.handleAPIOverride(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, body=%s", rec.Code, rec.Body.String())
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/tktogether/subforge/internal/buildinfo"
 	"github.com/tktogether/subforge/internal/config"
 	"github.com/tktogether/subforge/internal/convert"
+	"github.com/tktogether/subforge/internal/fsutil"
 	"github.com/tktogether/subforge/internal/netguard"
 	"github.com/tktogether/subforge/internal/outbound"
 	"github.com/tktogether/subforge/internal/render"
@@ -245,6 +246,23 @@ func cmdServe(args []string) error {
 		srv.SetSubManager(mgr)
 		fmt.Fprintf(os.Stderr, "订阅管理已启用: %s\n", dataDir)
 
+		// 启动清理：清除崩溃遗留的 .backup-tmp/ 与陈旧临时文件，并做一次 WAL checkpoint。
+		if n, cerr := fsutil.CleanupTempDir(filepath.Join(dataDir, ".backup-tmp"), "", 0); cerr != nil {
+			log.Printf("[serve] 清理 .backup-tmp 失败: %v", cerr)
+		} else if n > 0 {
+			log.Printf("[serve] 启动清理 .backup-tmp 残留 %d 项", n)
+		}
+		for _, prefix := range []string{"subforge-self-", "subforge-text-"} {
+			if n, cerr := fsutil.CleanupTempDir(os.TempDir(), prefix, time.Hour); cerr != nil {
+				log.Printf("[serve] 清理临时目录(%s)失败: %v", prefix, cerr)
+			} else if n > 0 {
+				log.Printf("[serve] 启动清理陈旧临时文件(%s) %d 项", prefix, n)
+			}
+		}
+		if cerr := mgr.CheckpointWAL(context.Background()); cerr != nil {
+			log.Printf("[serve] 启动 WAL checkpoint 失败: %v", cerr)
+		}
+
 		// 二进制升级可能改变渲染结果（例如新增内核兼容性裁剪），但输入数据与
 		// 产物版本号都不变；不主动推进版本，旧产物会继续命中到刷新间隔到期。
 		// 官方构建的 Version/Commit/Date 每次发布都不同；源码构建或未传 ldflags
@@ -319,6 +337,16 @@ func cmdServe(args []string) error {
 		// 机场缓存后台刷新：每分钟检查一次，实际间隔由设置项决定（0=关闭）。
 		if err := sch.AddJob(scheduler.NewSourceRefreshJob(mgr, fetcher, log.Default())); err != nil {
 			log.Printf("[serve] 注册 source-refresh 任务失败: %v", err)
+		}
+
+		// 日常维护清理：每天 03:30 清理磁盘缓存、孤儿 source_cache、过期 .mrs、陈旧临时文件并 checkpoint WAL。
+		maintJob := scheduler.NewMaintenanceJob(mgr, fetcher, log.Default()).
+			WithBackupTmpDir(filepath.Join(dataDir, ".backup-tmp"))
+		if cacheDir != "" {
+			maintJob.WithMRSCacheDir(filepath.Join(cacheDir, "mrs"))
+		}
+		if err := sch.AddJob(maintJob); err != nil {
+			log.Printf("[serve] 注册 maintenance 任务失败: %v", err)
 		}
 
 		srv.SetScheduler(sch)

@@ -203,7 +203,7 @@ func (s *Server) handleAPIAirportPreviewProcess(w http.ResponseWriter, r *http.R
 	}
 	limit := clampPreviewLimit(req.Limit)
 
-	fetched := s.engine.Fetcher.FetchFrom(r.Context(), fetch.Source{Name: a.Name, URL: a.SubscriptionURL})
+	fetched := s.engine.Fetcher.FetchFrom(r.Context(), fetch.Source{Name: a.Name, URL: a.SubscriptionURL, Outbound: a.OutboundNode})
 	if fetched.Err != nil {
 		s.writeAPIError(w, r, http.StatusBadGateway, fmt.Errorf("拉取机场订阅失败: %w", fetched.Err))
 		return

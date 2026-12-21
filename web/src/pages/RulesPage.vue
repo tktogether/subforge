@@ -45,6 +45,10 @@ type RuleRow = EditableRule
 // 其它 = 指定 source（如 airport:PEK）。v1 的「按方案归属」模型已作废。
 const sourceFilter = ref<string | null>(null)
 const ruleSourceCounts = ref<{ source: string; count: number }[]>([])
+const optionsWarnings = ref<string[]>([])
+function addOptionsWarning(msg: string): void {
+  if (!optionsWarnings.value.includes(msg)) optionsWarnings.value.push(msg)
+}
 
 const sourceOptions = computed<{ title: string; value: string | null }[]>(() => [
   { title: '全部来源', value: null },
@@ -58,8 +62,9 @@ const sourceOptions = computed<{ title: string; value: string | null }[]>(() => 
 async function loadSources(): Promise<void> {
   try {
     ruleSourceCounts.value = await endpoints.listRuleSourceCounts()
-  } catch {
+  } catch (err) {
     ruleSourceCounts.value = []
+    addOptionsWarning('来源统计加载失败：' + errorMessage(err))
   }
 }
 
@@ -298,8 +303,9 @@ const groupOptions = computed(() => [
 async function loadGroups(): Promise<void> {
   try {
     groups.value = await endpoints.listGroups()
-  } catch {
+  } catch (err) {
     groups.value = []
+    addOptionsWarning('分组下拉列表加载失败：' + errorMessage(err))
   }
 }
 
@@ -473,6 +479,7 @@ onMounted(() => {
         <span class="sf-faint" style="font-size: 12px" data-testid="rule-selection-count">命中 {{ ruleTotal }} 条 · 已选 {{ selectedRuleIds.length }} 条</span>
       </div>
       <p class="sf-field__hint" style="margin: 0 0 12px">「自定义」为手工录入或从规则源复制的规则；其余来源随导入更新。</p>
+      <div v-if="optionsWarnings.length > 0" class="sf-note sf-note--warn" style="margin-bottom: 12px">{{ optionsWarnings.join('；') }}</div>
 
       <div v-if="selectedRuleIds.length > 0" class="sf-note sf-note--info rl-bulkbar" data-testid="bulk-bar">
         <span data-testid="bulk-selected-count">已选 {{ selectedRuleIds.length }} 条</span>
@@ -653,23 +660,27 @@ onMounted(() => {
             <tr v-if="providersLoading && providers.length === 0">
               <td v-for="n in 4" :key="n"><span class="sf-skeleton" style="width: 60%" /></td>
             </tr>
-            <tr v-for="p in providers" v-else :key="p.id">
-              <td><span class="sf-mono" style="font-size: 12.5px">{{ p.name }}</span></td>
-              <td><span class="sf-faint" style="font-size: 12px">{{ p.source }}</span></td>
-              <td>
-                <SfSwitch :model-value="p.enabled" :disabled="togglingProvider === p.id" data-testid="provider-switch" @update:model-value="toggleProvider(p, $event)" />
-              </td>
-              <td style="text-align: right">
-                <button class="sf-btn sf-btn--subtle sf-btn--sm" type="button" @click="providerRaw = providerRaw === p.id ? null : p.id">
-                  {{ providerRaw === p.id ? '收起' : 'raw_json' }}
-                </button>
-              </td>
-            </tr>
+            <template v-for="p in providers" v-else :key="p.id">
+              <tr>
+                <td><span class="sf-mono" style="font-size: 12.5px">{{ p.name }}</span></td>
+                <td><span class="sf-faint" style="font-size: 12px">{{ p.source }}</span></td>
+                <td>
+                  <SfSwitch :model-value="p.enabled" :disabled="togglingProvider === p.id" data-testid="provider-switch" @update:model-value="toggleProvider(p, $event)" />
+                </td>
+                <td style="text-align: right">
+                  <button class="sf-btn sf-btn--subtle sf-btn--sm" type="button" @click="providerRaw = providerRaw === p.id ? null : p.id">
+                    {{ providerRaw === p.id ? '收起' : 'raw_json' }}
+                  </button>
+                </td>
+              </tr>
+              <tr v-if="providerRaw === p.id" class="rl-raw-row">
+                <td colspan="4" style="padding: 12px 16px; background: var(--sf-bg-deep)">
+                  <pre class="rl-raw">{{ p.raw_json }}</pre>
+                </td>
+              </tr>
+            </template>
           </tbody>
         </table>
-        <div v-for="p in providers" v-show="providerRaw === p.id" :key="'raw-' + p.id" style="padding: 12px 16px; border-top: 1px solid var(--sf-border); background: var(--sf-bg-deep)">
-          <pre class="rl-raw">{{ p.raw_json }}</pre>
-        </div>
       </div>
     </div>
 
@@ -690,7 +701,9 @@ onMounted(() => {
           <SfEmpty title="暂无建议" desc="建议由定时任务根据转换失败/告警自动生成。" />
         </div>
         <template v-else>
-          <div style="margin-bottom: 14px">
+          <div class="rl-suggest-bar">
+            <span class="sf-faint" style="font-size: 12.5px">共 {{ suggestions.length }} 条建议 · 确认后点击右侧按钮写入规则</span>
+            <span class="sf-spacer" />
             <button class="sf-btn sf-btn--primary sf-btn--sm" type="button" @click="applySuggestions">应用已确认建议</button>
           </div>
           <div class="rl-suggestions">
@@ -795,6 +808,25 @@ onMounted(() => {
   gap: 10px;
   font-size: 13.5px;
   padding: 4px 0;
+}
+
+.rl-raw-row td {
+  border-top: 1px dashed var(--sf-border);
+}
+
+.rl-suggest-bar {
+  position: sticky;
+  top: calc(var(--sf-topbar-h) + 8px);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--sf-border);
+  border-radius: var(--sf-radius);
+  background: var(--sf-surface);
 }
 
 .rl-raw {

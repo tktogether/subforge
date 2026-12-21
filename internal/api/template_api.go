@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/tktogether/subforge/internal/config"
+	"github.com/tktogether/subforge/internal/fsutil"
 	"github.com/tktogether/subforge/internal/subforge"
 	"github.com/tktogether/subforge/internal/template"
 )
@@ -54,7 +55,7 @@ func (s *Server) handleAPITemplate(w http.ResponseWriter, r *http.Request) {
 			s.writeAPIError(w, r, http.StatusBadRequest, fmt.Errorf("模板语法错误: %w", err))
 			return
 		}
-		if err := os.WriteFile(path, []byte(req.Content), 0o644); err != nil {
+		if err := fsutil.WriteFileAtomic(path, []byte(req.Content), 0o644, true); err != nil {
 			s.writeAPIError(w, r, http.StatusInternalServerError, err)
 			return
 		}
@@ -63,6 +64,7 @@ func (s *Server) handleAPITemplate(w http.ResponseWriter, r *http.Request) {
 		if err := m.BumpArtifactVersion(r.Context()); err != nil {
 			s.logger.Printf("[api] 保存模板后 bump 订阅产物版本号失败: %v", err)
 		}
+		s.wakeArtifactRebuild()
 		s.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	default:
 		s.writeAPIError(w, r, http.StatusMethodNotAllowed, fmt.Errorf("仅支持 GET/PUT"))

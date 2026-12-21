@@ -10,12 +10,15 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/tktogether/subforge/internal/fetch"
+	"github.com/tktogether/subforge/internal/fsutil"
+	"github.com/tktogether/subforge/internal/mrs"
 	"github.com/tktogether/subforge/internal/subforge"
 	"github.com/tktogether/subforge/internal/subscheck"
 )
@@ -28,6 +31,8 @@ const (
 	DefaultSubscheckCron = "*/30 * * * *"
 	// DefaultSourceRefreshCron 每分钟扫描一次过期缓存；实际刷新间隔由设置项决定。
 	DefaultSourceRefreshCron = "* * * * *"
+	// DefaultMaintenanceCron 是日常维护清理任务的默认调度时间（每天 03:30）。
+	DefaultMaintenanceCron = "30 3 * * *"
 )
 
 // cron 表达式在 subforge 的 config 表里的键名。
@@ -317,4 +322,133 @@ func (j *SubscheckJob) Run(ctx context.Context) error {
 	}
 	j.logger.Printf("[scheduler] subscheck: 完成，成功 %d / 失败 %d（共 %d 个订阅）", ok, fail, len(urls))
 	return nil
+}
+
+// MaintenanceJob 定期清理磁盘缓存、孤儿原文缓存、过期 .mrs、陈旧临时文件并执行 WAL checkpoint。
+type MaintenanceJob struct {
+	mgr          *subforge.Manager
+	fetcher      *fetch.Fetcher
+	mrsCacheDir  string
+	tempDir      string
+	backupTmpDir string
+	logger       *log.Logger
+	spec         string
+	running      atomic.Bool
+}
+
+// NewMaintenanceJob 创建日常维护任务，默认每天 03:30 执行。
+func NewMaintenanceJob(mgr *subforge.Manager, fetcher *fetch.Fetcher, logger *log.Logger) *MaintenanceJob {
+	if logger == nil {
+		logger = log.Default()
+	}
+	return &MaintenanceJob{
+		mgr:     mgr,
+		fetcher: fetcher,
+		logger:  logger,
+		spec:    DefaultMaintenanceCron,
+	}
+}
+
+// WithSpec 覆盖 cron 表达式。
+func (j *MaintenanceJob) WithSpec(spec string) *MaintenanceJob {
+	j.spec = spec
+	return j
+}
+
+// WithMRSCacheDir 指定需要清理过期 .mrs 文件的缓存目录（留空则跳过）。
+func (j *MaintenanceJob) WithMRSCacheDir(dir string) *MaintenanceJob {
+	j.mrsCacheDir = dir
+	return j
+}
+
+// WithTempDir 指定需要清理陈旧 subforge-self-* / subforge-text-* 的临时目录（默认 os.TempDir()）。
+func (j *MaintenanceJob) WithTempDir(dir string) *MaintenanceJob {
+	j.tempDir = dir
+	return j
+}
+
+// WithBackupTmpDir 指定需要清理陈旧备份/校验临时文件的 .backup-tmp 目录（留空则跳过）。
+func (j *MaintenanceJob) WithBackupTmpDir(dir string) *MaintenanceJob {
+	j.backupTmpDir = dir
+	return j
+}
+
+// Name 返回任务名。
+func (j *MaintenanceJob) Name() string { return "maintenance" }
+
+// Spec 返回 cron 表达式。
+func (j *MaintenanceJob) Spec() string { return j.spec }
+
+// Run 执行一轮维护清理。
+func (j *MaintenanceJob) Run(ctx context.Context) error {
+	if !j.running.CompareAndSwap(false, true) {
+		return nil
+	}
+	defer j.running.Store(false)
+
+	var (
+		cacheRemoved int
+		cacheFreed   int64
+		orphanPruned int64
+		mrsRemoved   int
+		mrsFreed     int64
+		tmpRemoved   int
+		errs         []error
+	)
+
+	if j.fetcher != nil && j.fetcher.Cache() != nil {
+		r, b, err := j.fetcher.Cache().Prune(fetch.DefaultMaxAge, fetch.DefaultMaxBytes)
+		if err != nil {
+			j.logger.Printf("[scheduler] maintenance: 清理 fetch 缓存失败: %v", err)
+		} else {
+			cacheRemoved, cacheFreed = r, b
+		}
+	}
+
+	if j.mgr != nil {
+		n, err := j.mgr.PruneSourceCache(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("清理孤儿 source_cache: %w", err))
+		} else {
+			orphanPruned = n
+		}
+	}
+
+	if j.mrsCacheDir != "" {
+		r, b, err := mrs.PruneCache(j.mrsCacheDir, mrs.DefaultTTL)
+		if err != nil {
+			j.logger.Printf("[scheduler] maintenance: 清理过期 .mrs 失败: %v", err)
+		} else {
+			mrsRemoved, mrsFreed = r, b
+		}
+	}
+
+	tmpDir := j.tempDir
+	if tmpDir == "" {
+		tmpDir = os.TempDir()
+	}
+	for _, prefix := range []string{"subforge-self-", "subforge-text-"} {
+		n, err := fsutil.CleanupTempDir(tmpDir, prefix, time.Hour)
+		if err != nil {
+			j.logger.Printf("[scheduler] maintenance: 清理临时文件(%s)失败: %v", prefix, err)
+		}
+		tmpRemoved += n
+	}
+	if j.backupTmpDir != "" {
+		n, err := fsutil.CleanupTempDir(j.backupTmpDir, "", time.Hour)
+		if err != nil {
+			j.logger.Printf("[scheduler] maintenance: 清理 .backup-tmp 失败: %v", err)
+		}
+		tmpRemoved += n
+	}
+
+	if j.mgr != nil {
+		if err := j.mgr.CheckpointWAL(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("WAL checkpoint: %w", err))
+		}
+	}
+
+	j.logger.Printf("[scheduler] maintenance: fetch_cache 删除 %d (%dB) / 孤儿 source_cache %d / mrs 删除 %d (%dB) / 临时文件 %d",
+		cacheRemoved, cacheFreed, orphanPruned, mrsRemoved, mrsFreed, tmpRemoved)
+	return errors.Join(errs...)
 }

@@ -123,4 +123,26 @@ describe('api/token', () => {
     expect(tokenRejected.value).toBe(false)
     expect(tokenDialogOpen.value).toBe(false)
   })
+
+  it('并发多个 401 时对话框已打开则去重，不重复抖动触发', async () => {
+    const { watch, nextTick } = await import('vue')
+    const opened = vi.fn()
+    const stop = watch(tokenDialogOpen, (v) => {
+      if (v) opened()
+    })
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => response(false, 401, '401: 未授权')))
+    initToken()
+
+    await Promise.allSettled([
+      request('GET', '/api/a'),
+      request('GET', '/api/b'),
+      request('GET', '/api/c'),
+    ])
+    await nextTick()
+    stop()
+
+    expect(tokenRejected.value).toBe(true)
+    expect(tokenDialogOpen.value).toBe(true)
+    expect(opened).toHaveBeenCalledTimes(1)
+  })
 })

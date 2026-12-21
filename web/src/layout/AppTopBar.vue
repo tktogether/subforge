@@ -27,6 +27,7 @@ const emit = defineEmits<{
   (e: 'open-token'): void
   (e: 'logout'): void
   (e: 'open-help'): void
+  (e: 'retry-health'): void
 }>()
 
 const themeIcon = computed(() => (props.themeMode === 'dark' ? IconMoon : props.themeMode === 'light' ? IconSun : IconDeviceDesktop))
@@ -72,11 +73,17 @@ const hasToken = computed(() => tokenState.value !== '')
 
     <span class="sf-spacer" />
 
-    <div class="sf-topbar__engine sf-status" aria-hidden="true">
+    <button
+      class="sf-topbar__engine sf-status sf-topbar__engine-btn"
+      type="button"
+      data-testid="engine-health"
+      :title="ledText + '（点击重新探测）'"
+      @click="emit('retry-health')"
+    >
       <span class="sf-led" :class="ledClass" />
       <span class="sf-topbar__engine-text">{{ ledText }}</span>
       <span v-if="versionShort !== ''" class="sf-topbar__version">{{ versionShort }}</span>
-    </div>
+    </button>
 
     <button
       class="sf-btn sf-btn--subtle sf-btn--icon"
@@ -144,6 +151,18 @@ const hasToken = computed(() => tokenState.value !== '')
 
 .sf-topbar__engine {
   margin-right: 8px;
+}
+
+.sf-topbar__engine-btn {
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  border-radius: var(--sf-radius-sm);
+  cursor: pointer;
+}
+
+.sf-topbar__engine-btn:hover {
+  background: var(--sf-surface-dim);
 }
 
 .sf-topbar__engine-text {

@@ -3,6 +3,7 @@ package api
 
 import (
 	"crypto/subtle"
+	"encoding/json"
 	"log"
 	"net"
 	"net/http"
@@ -74,13 +75,30 @@ func requestLogger(console *log.Logger, buf *LogBuffer) func(http.Handler) http.
 				if buf != nil && shouldRecordRequest(r) {
 					buf.RecordRequest(entry)
 				}
-				if console != nil {
+				if console != nil && shouldPrintConsole(r, rec.status) {
 					console.Println(entry.Line)
 				}
 			}()
 			next.ServeHTTP(rec, r)
 		})
 	}
+}
+
+// shouldPrintConsole 过滤高频低价值噪音路径的正常响应（<400），避免撑爆 Docker json-file 日志；
+// 错误响应（>=400）与业务请求始终打印到控制台。
+func shouldPrintConsole(r *http.Request, status int) bool {
+	if status >= http.StatusBadRequest {
+		return true
+	}
+	path := r.URL.Path
+	if strings.HasPrefix(path, "/assets/") || path == "/favicon.ico" || path == "/favicon.svg" {
+		return false
+	}
+	switch path {
+	case "/healthz", "/api/logs", "/api/version", "/api/metrics":
+		return false
+	}
+	return true
 }
 
 // shouldRecordRequest 过滤低价值请求：静态资源、健康探针、日志轮询自身。
@@ -166,8 +184,18 @@ func auth(tokenFor func() string) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			w.Header().Set("WWW-Authenticate", "Bearer realm=\"subforge\"")
-			http.Error(w, "401: 缺少或错误的访问令牌\n", http.StatusUnauthorized)
+			reqID := chimw.GetReqID(r.Context())
+			if reqID == "" {
+				reqID = r.Header.Get("X-Request-ID")
+			}
+			w.Header().Set("WWW-Authenticate", `Bearer realm="subforge"`)
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error":      "缺少或错误的访问令牌",
+				"code":       "unauthorized",
+				"request_id": reqID,
+			})
 		})
 	}
 }

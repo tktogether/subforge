@@ -49,16 +49,24 @@ func (d *DB) ArtifactVersion(ctx context.Context) (int64, error) {
 // 刻意不经过任何既有 config 写方法：这里用独立 UPSERT（CAST 让文本列按整数 +1），
 // 写、读两条语句各自提交，避免 config 层与本层互相调用形成递归。
 func (d *DB) BumpArtifactVersion(ctx context.Context) (int64, error) {
-	if _, err := d.db.ExecContext(ctx,
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("递增订阅产物版本号(开事务): %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
 		"INSERT INTO config (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "+
 			"ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1, updated_at = CURRENT_TIMESTAMP",
 		ArtifactVersionConfigKey, "1"); err != nil {
 		return 0, fmt.Errorf("递增订阅产物版本号: %w", err)
 	}
 	var raw string
-	if err := d.db.QueryRowContext(ctx,
+	if err := tx.QueryRowContext(ctx,
 		"SELECT value FROM config WHERE key = ?", ArtifactVersionConfigKey).Scan(&raw); err != nil {
 		return 0, fmt.Errorf("读取订阅产物版本号: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("递增订阅产物版本号(提交): %w", err)
 	}
 	return parseArtifactVersion(raw)
 }

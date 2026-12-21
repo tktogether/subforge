@@ -26,19 +26,44 @@ const expanded = ref<number | null>(null)
 
 const counts = computed(() => overview.value?.counts ?? null)
 
+const partialWarning = ref('')
+const hasAnyResources = computed(() => {
+  const c = counts.value
+  if (c === null) return false
+  return c.airports > 0 || c.self_nodes > 0 || c.profiles > 0 || c.tokens > 0
+})
+
 async function load(): Promise<void> {
   loading.value = true
   error.value = ''
-  try {
-    const [o, s, h] = await Promise.all([endpoints.overview(), endpoints.stats(), endpoints.history()])
-    overview.value = o
-    stats.value = s
-    history.value = h
-  } catch (err) {
-    error.value = errorMessage(err)
-  } finally {
-    loading.value = false
+  partialWarning.value = ''
+  const [oRes, sRes, hRes] = await Promise.allSettled([
+    endpoints.overview(),
+    endpoints.stats(),
+    endpoints.history(),
+  ])
+  const failed: string[] = []
+  if (oRes.status === 'fulfilled') {
+    overview.value = oRes.value
+  } else {
+    failed.push('概览：' + errorMessage(oRes.reason))
   }
+  if (sRes.status === 'fulfilled') {
+    stats.value = sRes.value
+  } else {
+    failed.push('统计：' + errorMessage(sRes.reason))
+  }
+  if (hRes.status === 'fulfilled') {
+    history.value = hRes.value
+  } else {
+    failed.push('历史：' + errorMessage(hRes.reason))
+  }
+  if (failed.length === 3) {
+    error.value = failed.join('；')
+  } else if (failed.length > 0) {
+    partialWarning.value = '部分数据加载失败：' + failed.join('；')
+  }
+  loading.value = false
 }
 
 function countText(n: number | undefined): string {
@@ -131,6 +156,17 @@ onMounted(() => {
     <button class="sf-btn sf-btn--ghost sf-btn--sm" type="button" @click="load">重试</button>
   </div>
 
+  <div v-if="partialWarning !== ''" class="sf-note sf-note--warn sf-rise" style="margin-bottom: 16px">
+    <IconAlertTriangle :size="16" :stroke-width="1.8" class="sf-note__icon" />
+    <span class="sf-note__body">{{ partialWarning }}</span>
+    <button class="sf-btn sf-btn--ghost sf-btn--sm" type="button" @click="load">重试</button>
+  </div>
+
+  <!-- 首次加载骨架 -->
+  <section v-if="loading && overview === null" class="sf-panel" style="padding: 20px; margin-bottom: 16px; display: flex; flex-direction: column; gap: 12px">
+    <span v-for="n in 4" :key="n" class="sf-skeleton" :style="{ width: 35 + n * 15 + '%' }" />
+  </section>
+
   <!-- 引擎遥测：主角面板 -->
   <section v-if="overview !== null" class="sf-panel sf-panel--ticks sf-rise sf-d1" data-testid="block-health" style="margin-bottom: 16px">
     <div class="ov-hero">
@@ -161,8 +197,8 @@ onMounted(() => {
     </div>
   </section>
 
-  <!-- 首次使用路径 -->
-  <section class="sf-panel sf-rise sf-d2" data-testid="block-intro" style="margin-bottom: 16px">
+  <!-- 首次使用路径：有数据时默认收起避免永久占屏 -->
+  <section v-if="overview !== null && !hasAnyResources" class="sf-panel sf-rise sf-d2" data-testid="block-intro" style="margin-bottom: 16px">
     <div class="sf-panel__head">
       <span class="sf-panel__title">首次使用路径</span>
       <span class="sf-spacer" />
@@ -392,27 +428,6 @@ onMounted(() => {
 
 .ov-section-label {
   margin-bottom: 10px;
-}
-
-/* 资源遥测 9 格：末格在 5 列 / 2 列布局下跨 2 列，铺满末行不留空槽 */
-.ov-resources > *:last-child {
-  grid-column: span 2;
-}
-
-@media (min-width: 640px) and (max-width: 999px) {
-  .ov-resources {
-    grid-template-columns: repeat(3, 1fr);
-  }
-
-  .ov-resources > *:last-child {
-    grid-column: auto;
-  }
-}
-
-@media (min-width: 1000px) {
-  .ov-resources {
-    grid-template-columns: repeat(5, 1fr);
-  }
 }
 
 /* 资源遥测 9 格：末格在 5 列 / 2 列布局下跨 2 列，铺满末行不留空槽 */

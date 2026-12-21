@@ -114,7 +114,7 @@ describe('endpoints', () => {
       method: 'GET',
       headers: {},
       body: undefined,
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(result).toEqual(data)
   })
@@ -168,7 +168,7 @@ describe('endpoints', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(result).toEqual(data)
   })
@@ -181,7 +181,7 @@ describe('endpoints', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ a: 'a', b: 'b' }),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(result).toEqual(data)
   })
@@ -204,7 +204,7 @@ describe('endpoints', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(result).toEqual(airport)
   })
@@ -218,7 +218,7 @@ describe('endpoints', () => {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(result).toEqual(airport)
   })
@@ -248,7 +248,7 @@ describe('endpoints', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(result).toEqual(group)
   })
@@ -262,7 +262,7 @@ describe('endpoints', () => {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(result).toEqual(group)
   })
@@ -322,7 +322,7 @@ describe('endpoints', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(result).toEqual(rule)
   })
@@ -336,7 +336,7 @@ describe('endpoints', () => {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(result).toEqual(rule)
   })
@@ -366,7 +366,7 @@ describe('endpoints', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(result).toEqual(token)
   })
@@ -387,7 +387,7 @@ describe('endpoints', () => {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(result).toEqual(token)
   })
@@ -410,7 +410,7 @@ describe('endpoints', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(result).toEqual(self_node)
   })
@@ -423,7 +423,7 @@ describe('endpoints', () => {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(result).toEqual({ ok: true })
   })
@@ -568,7 +568,7 @@ it('listScripts 解包 .scripts', async () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
   })
 
@@ -757,7 +757,7 @@ it('listScripts 解包 .scripts', async () => {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled: true }),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
   })
 
@@ -770,7 +770,7 @@ it('listScripts 解包 .scripts', async () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
   })
 
@@ -782,7 +782,7 @@ it('listScripts 解包 .scripts', async () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: 'n' }),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
   })
 
@@ -795,7 +795,7 @@ it('listScripts 解包 .scripts', async () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: 'n' }),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
   })
 
@@ -840,7 +840,7 @@ describe('endpoints 方案(profile) 与来源(source)分层（v2）', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
   })
 
@@ -854,7 +854,7 @@ describe('endpoints 方案(profile) 与来源(source)分层（v2）', () => {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
   })
 
@@ -875,7 +875,7 @@ describe('endpoints 方案(profile) 与来源(source)分层（v2）', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ final_group: input }),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
   })
 
@@ -935,7 +935,7 @@ describe('endpoints 方案(profile) 与来源(source)分层（v2）', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
   })
 
@@ -966,7 +966,7 @@ describe('endpoints 方案(profile) 与来源(source)分层（v2）', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
   })
 
@@ -989,8 +989,35 @@ describe('endpoints 方案(profile) 与来源(source)分层（v2）', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     })
+  })
+
+  it('artifactsStatus / rebuildArtifacts / downloadBackup / verifyBackup 契约正确', async () => {
+    fetchMock.mockResolvedValueOnce(respond({ enabled: true, version: 2 }))
+    expect(await endpoints.artifactsStatus()).toEqual({ enabled: true, version: 2 })
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/artifacts/status')
+
+    fetchMock.mockResolvedValueOnce(respond({ ok: true, version: 3 }))
+    expect(await endpoints.rebuildArtifacts()).toEqual({ ok: true, version: 3 })
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/artifacts/rebuild')
+
+    fetchMock.mockResolvedValueOnce(respond({ ok: true, version: 4 }))
+    expect(await endpoints.rebuildArtifacts(true)).toEqual({ ok: true, version: 4 })
+    expect(fetchMock.mock.calls[2][0]).toBe('/api/artifacts/rebuild?force_fetch=1')
+
+    const b = new Blob(['db'])
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, headers: new Headers(), blob: async () => b })
+    expect(await endpoints.downloadBackup()).toBe(b)
+    expect(fetchMock.mock.calls[3][0]).toBe('/api/backup')
+
+    fetchMock.mockResolvedValueOnce(respond({ ok: true, integrity: 'ok', schema_version: 1, missing_tables: [], restore_hint: '' }))
+    const f = new File(['db'], 'snap.db')
+    expect((await endpoints.verifyBackup(f)).ok).toBe(true)
+    expect(fetchMock.mock.calls[4][0]).toBe('/api/backup/verify')
+
+    fetchMock.mockResolvedValueOnce(respond({ ok: true, integrity: 'ok', schema_version: 1, missing_tables: [], restore_hint: '' }))
+    expect((await endpoints.verifyBackup(new Blob(['db']))).ok).toBe(true)
   })
 })
 

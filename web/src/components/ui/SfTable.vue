@@ -30,12 +30,13 @@ function cellValue(row: T, key: string): unknown {
 }
 
 function skeletonCount(): number {
-  return Math.min(Math.max(props.rows.length, 3), 8)
+  return 5
 }
 </script>
 
 <template>
   <div class="sf-table-wrap">
+    <div v-if="loading && rows.length > 0" class="sf-table-progress" aria-hidden="true" />
     <table class="sf-table">
       <thead>
         <tr>
@@ -48,8 +49,8 @@ function skeletonCount(): number {
           </th>
         </tr>
       </thead>
-      <tbody>
-        <template v-if="loading">
+      <tbody :class="{ 'is-refreshing': loading && rows.length > 0 }">
+        <template v-if="loading && rows.length === 0">
           <tr v-for="n in skeletonCount()" :key="'skeleton-' + n">
             <td v-for="col in columns" :key="col.key">
               <span class="sf-skeleton" :style="{ width: 40 + ((n * 17 + col.key.length * 13) % 50) + '%' }" />

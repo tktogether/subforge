@@ -421,13 +421,17 @@ func TestRebuildArtifacts_SkipsTokenBoundToDisabledProfile(t *testing.T) {
 		t.Fatalf("停用绑定的令牌应被跳过且旧产物原样保留 version=%d，got %+v", cur, art)
 	}
 
-	// 未绑定令牌：照常重建，落 bump 后的新版本产物。
+	// 未绑定令牌：照常重建，落最新版本号（首轮冷启动填充 source_cache 会额外推进一次）。
+	afterCur, err := mgr.ArtifactVersion(ctx)
+	if err != nil {
+		t.Fatalf("读当前版本号: %v", err)
+	}
 	plain, err := mgr.GetSubArtifact(ctx, "tok-plain")
 	if err != nil {
 		t.Fatalf("读产物 tok-plain: %v", err)
 	}
-	if plain == nil || plain.Version != cur+1 || len(plain.Body) == 0 {
-		t.Fatalf("未绑定令牌应照常重建出 version=%d 的产物，got %+v", cur+1, plain)
+	if plain == nil || afterCur < cur+1 || plain.Version != afterCur || len(plain.Body) == 0 {
+		t.Fatalf("未绑定令牌应照常重建出最新 version=%d（>= %d）的产物，got %+v", afterCur, cur+1, plain)
 	}
 }
 
@@ -884,5 +888,137 @@ func TestRebuildOneToken_ShutdownCancelKeepsArtifact(t *testing.T) {
 	}
 	if got := countLogLines(lb, "引擎执行失败"); got != 0 {
 		t.Fatalf("停机取消不应记为引擎执行失败，got %d", got)
+	}
+}
+
+// TestWakeArtifactRebuildNonBlocking 验证未启动 rebuilder / 连续多次 wake 均不阻塞，
+// 且启动后收到 wake 立即执行重建（远小于 artifactPoll 兜底周期）。
+func TestWakeArtifactRebuildNonBlocking(t *testing.T) {
+	_, srv, mgr, _ := rebuildEnv(t)
+	srv.artifactPoll = 10 * time.Second // 足够长，确保重建由 wake 触发而非 tick
+
+	// 1) 未启动 rebuilder 时连续多次 wake 不阻塞。
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 10; i++ {
+			srv.wakeArtifactRebuild()
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("未启动 rebuilder 时 wakeArtifactRebuild 不应阻塞")
+	}
+
+	// 2) 启动 rebuilder（预热跑完一轮后进入 select 等待）。
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv.StartArtifactRebuilder(ctx)
+
+	waitLatest := func(minVer int64, label string) int64 {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			cur, cerr := mgr.ArtifactVersion(ctx)
+			art, aerr := mgr.GetSubArtifact(ctx, "tok-plain")
+			if cerr == nil && aerr == nil && art != nil && cur >= minVer && art.Version == cur {
+				return cur
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cur, _ := mgr.ArtifactVersion(ctx)
+		art, _ := mgr.GetSubArtifact(ctx, "tok-plain")
+		t.Fatalf("%s: 等待产物追平最新 version=%d (>=%d) 超时，got=%+v", label, cur, minVer, art)
+		return 0
+	}
+
+	cur0, err := mgr.ArtifactVersion(ctx)
+	if err != nil {
+		t.Fatalf("ArtifactVersion: %v", err)
+	}
+	cur1 := waitLatest(cur0, "预热")
+
+	// 3) bump 版本后调用 wakeArtifactRebuild，必须在远小于 10s poll 周期内重建完成。
+	if err := mgr.BumpArtifactVersion(ctx); err != nil {
+		t.Fatalf("BumpArtifactVersion: %v", err)
+	}
+	cur2, err := mgr.ArtifactVersion(ctx)
+	if err != nil {
+		t.Fatalf("ArtifactVersion: %v", err)
+	}
+	start := time.Now()
+	srv.wakeArtifactRebuild()
+	waitLatest(cur2, "wake 重建")
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("wake 重建耗时过长: %s", elapsed)
+	}
+	_ = cur1
+}
+
+// TestRebuildOneToken_FailureAndWarningLogsThrottled 连续多轮失败仅记录一次，
+// 恢复后记录一次恢复日志；相同 warnings 连续多轮仅记录一次。
+func TestRebuildOneToken_FailureAndWarningLogsThrottled(t *testing.T) {
+	_, srv, mgr := profileServer(t)
+	ctx := context.Background()
+
+	// 起一个始终 500 的上游（触发 engine.Run 失败）。
+	failFlag := true
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failFlag {
+			http.Error(w, "upstream boom", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte("proxies:\n  - name: ok-node\n    type: ss\n    server: 1.2.3.4\n    port: 8388\n    cipher: aes-256-gcm\n    password: x\n"))
+	}))
+	defer up.Close()
+
+	if _, err := mgr.AddAirport(ctx, "不稳定机场", up.URL+"/sub", "", true); err != nil {
+		t.Fatalf("AddAirport: %v", err)
+	}
+	if err := mgr.CreateSubToken(ctx, "tok-throttle", "节流测试", "", "", "", "", ""); err != nil {
+		t.Fatalf("CreateSubToken: %v", err)
+	}
+
+	lb := NewLogBuffer(0)
+	srv.logger = log.New(lb, "", 0)
+
+	// 连续 3 轮失败：仅打印 1 次「引擎执行失败」。
+	for i := 0; i < 3; i++ {
+		srv.rebuildArtifacts(ctx)
+	}
+	if got := countLogLines(lb, "引擎执行失败"); got != 1 {
+		t.Fatalf("连续 3 轮 engine.Run 失败应仅打印 1 次，got %d:\n%v", got, lb.All())
+	}
+
+	// 恢复成功：打印 1 次恢复日志。
+	failFlag = false
+	srv.rebuildArtifacts(ctx)
+	if got := countLogLines(lb, "已恢复"); got != 1 {
+		t.Fatalf("恢复后应打印 1 次恢复日志，got %d:\n%v", got, lb.All())
+	}
+
+	// 再次健康轮：无新增。
+	srv.rebuildArtifacts(ctx)
+	if got := countLogLines(lb, "已恢复"); got != 1 {
+		t.Fatalf("持续健康不应重复打印恢复日志，got %d", got)
+	}
+	if got := countLogLines(lb, "引擎执行失败"); got != 1 {
+		t.Fatalf("持续健康不应新增失败日志，got %d", got)
+	}
+
+	// 验证 warnings 节流器。
+	w1 := []string{"warn-a", "warn-b"}
+	if !srv.artifactSkips.shouldLogWarnings("tok-throttle", w1) {
+		t.Fatal("首次 warnings 应打印")
+	}
+	if srv.artifactSkips.shouldLogWarnings("tok-throttle", w1) {
+		t.Fatal("相同 warnings 应静默")
+	}
+	if !srv.artifactSkips.shouldLogWarnings("tok-throttle", []string{"warn-c"}) {
+		t.Fatal("变化后的 warnings 应打印")
+	}
+	if srv.artifactSkips.shouldLogWarnings("tok-throttle", nil) {
+		t.Fatal("空 warnings 不应打印")
 	}
 }

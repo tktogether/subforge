@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import AppRail from './AppRail.vue'
 import AppTopBar from './AppTopBar.vue'
@@ -57,6 +57,24 @@ const engineOnline = computed(() => {
   return versionInfo.value !== null
 })
 
+function onVisibilityChange(): void {
+  if (typeof document !== 'undefined' && !document.hidden) {
+    loadVersion()
+  }
+}
+
+onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
+})
+
+onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  }
+})
+
 const { mode: themeMode, isDark, cycle } = useThemeMode()
 watchSystemTheme()
 watch(isDark, (dark) => applyTheme(dark), { immediate: true })
@@ -98,6 +116,7 @@ watch(
         @open-token="openTokenDialog"
         @logout="askLogout"
         @open-help="helpOpen = true"
+        @retry-health="loadVersion()"
       />
       <main class="sf-container">
         <RouterView v-slot="{ Component }">

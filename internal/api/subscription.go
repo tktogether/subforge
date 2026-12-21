@@ -281,11 +281,12 @@ func (s *Server) handleAPIAirport(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusOK, map[string]any{"airport": a})
 	case http.MethodPut:
 		var req struct {
-			Name            string `json:"name"`
-			SubscriptionURL string `json:"subscription_url"`
-			Remarks         string `json:"remarks"`
-			Enabled         bool   `json:"enabled"`
-			Pipeline        string `json:"pipeline"`
+			// 所有字段均为可选指针：省略 = 保持原值；显式传入时校验并覆盖。
+			Name            *string `json:"name"`
+			SubscriptionURL *string `json:"subscription_url"`
+			Remarks         *string `json:"remarks"`
+			Enabled         *bool   `json:"enabled"`
+			Pipeline        *string `json:"pipeline"`
 			// FailurePolicy 省略 = 保持原值；显式提供时校验后写入。
 			FailurePolicy *string `json:"failure_policy"`
 			// OutboundNode 省略 = 保持原值；显式提供时校验后写入。
@@ -294,53 +295,67 @@ func (s *Server) handleAPIAirport(w http.ResponseWriter, r *http.Request) {
 		if !s.decodeBody(w, r, &req) {
 			return
 		}
-		if err := validateAirport(req.Name, req.SubscriptionURL); err != nil {
-			s.writeAPIError(w, r, http.StatusBadRequest, err)
+		existing, err := m.GetAirport(r.Context(), id)
+		if err != nil {
+			// subforge.GetAirport 把 sql.ErrNoRows 翻成中文文案「订阅 N 不存在」，不再包 ErrNoRows；
+			// 两种形式都按 404 返回，其余错误按 500 返回。
+			if errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "不存在") {
+				s.writeAPIError(w, r, http.StatusNotFound, err)
+				return
+			}
+			s.writeAPIError(w, r, http.StatusInternalServerError, err)
 			return
 		}
-		policy := ""
+		name := existing.Name
+		subURL := existing.SubscriptionURL
+		if req.Name != nil {
+			name = *req.Name
+		}
+		if req.SubscriptionURL != nil {
+			subURL = *req.SubscriptionURL
+		}
+		if req.Name != nil || req.SubscriptionURL != nil {
+			if err := validateAirport(name, subURL); err != nil {
+				s.writeAPIError(w, r, http.StatusBadRequest, err)
+				return
+			}
+		}
+		var policyPtr *string
 		if req.FailurePolicy != nil {
 			p, perr := subforge.NormalizeAirportFailurePolicy(*req.FailurePolicy)
 			if perr != nil {
 				s.writeAPIError(w, r, http.StatusBadRequest, perr)
 				return
 			}
-			policy = p
+			policyPtr = &p
 		}
-		outbound := ""
+		var outboundPtr *string
 		if req.OutboundNode != nil {
 			v, verr := validateOutboundNode(r.Context(), m, *req.OutboundNode)
 			if verr != nil {
 				s.writeAPIError(w, r, http.StatusBadRequest, verr)
 				return
 			}
-			outbound = v
+			outboundPtr = &v
 		}
-		a, err := m.UpdateAirport(r.Context(), id, req.Name, req.SubscriptionURL, req.Remarks, req.Enabled)
+		a, err := m.PatchAirport(r.Context(), id, subforge.AirportPatch{
+			Name:            req.Name,
+			SubscriptionURL: req.SubscriptionURL,
+			Remarks:         req.Remarks,
+			Enabled:         req.Enabled,
+			Pipeline:        req.Pipeline,
+			FailurePolicy:   policyPtr,
+			OutboundNode:    outboundPtr,
+		})
 		if err != nil {
-			s.writeAPIError(w, r, http.StatusInternalServerError, err)
-			return
-		}
-		if err := m.SetAirportPipeline(r.Context(), id, req.Pipeline); err != nil {
-			s.writeAPIError(w, r, http.StatusInternalServerError, err)
-			return
-		}
-		if req.FailurePolicy != nil {
-			if err := m.SetAirportFailurePolicy(r.Context(), id, policy); err != nil {
-				s.writeAPIError(w, r, http.StatusInternalServerError, err)
+			if errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "不存在") {
+				s.writeAPIError(w, r, http.StatusNotFound, err)
 				return
 			}
-		}
-		if req.OutboundNode != nil {
-			if err := m.SetAirportOutboundNode(r.Context(), id, outbound); err != nil {
-				s.writeAPIError(w, r, http.StatusInternalServerError, err)
-				return
-			}
-		}
-		if a, err = m.GetAirport(r.Context(), id); err != nil {
 			s.writeAPIError(w, r, http.StatusInternalServerError, err)
 			return
 		}
+		s.wakeArtifactRebuild()
 		s.writeJSON(w, http.StatusOK, map[string]any{"airport": a})
 	case http.MethodDelete:
 		detached, derr := m.UnbindAirportRuleSource(r.Context(), id)
@@ -1519,6 +1534,7 @@ func (s *Server) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 	// 被截断，健康来源才能照常产出。降级为部分来源失败是本端点的既有语义。
 	fetchCtx, cancel := context.WithTimeout(r.Context(), s.cfg.SubscribeTimeout)
 	defer cancel()
+	fetchCtx, selfBumped := withSourceBumpTracker(fetchCtx)
 	result, err := s.engine.Run(fetchCtx, b.Params)
 	if err != nil {
 		s.writeAPIError(w, r, statusFor(err), err)
@@ -1558,6 +1574,11 @@ func (s *Server) handleSubscribe(w http.ResponseWriter, r *http.Request) {
 	// 落库成败不影响响应的 ETag：内容指纹只依赖剥离易变行后的 body，同输入重新
 	// 编译必得相同指纹，保存失败只损失一次命中加速，缓存语义不受影响。
 	if artifactsOn && !b.TargetFromUA {
+		// 若本次 engine.Run 自身因 source_cache 首次写入/过期变化恰好把版本号推进到 cur+1
+		// （证明期间无其他并发写路径插队），直接按新版本号落库，避免刚落库就自失效。
+		if nb := selfBumped.Load(); nb == cur+1 {
+			cur = nb
+		}
 		s.backfillSubArtifact(ctx, m, token, cur, result.Body, result.Target)
 	}
 

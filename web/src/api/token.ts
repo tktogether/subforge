@@ -48,6 +48,9 @@ export function initToken(): void {
   setTokenProvider(() => tokenState.value)
   setUnauthorizedHandler(() => {
     tokenRejected.value = true
+    if (tokenDialogOpen.value) {
+      return
+    }
     tokenDialogOpen.value = true
   })
   tokenState.value = readStoredToken()

@@ -191,16 +191,30 @@ func (m *Manager) SetSettings(ctx context.Context, kv map[string]string) error {
 			}
 		}
 	}
+	tx, err := m.db.Raw().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	for key, v := range kv {
 		if strings.TrimSpace(v) == "" {
-			if err := m.deleteConfig(ctx, key); err != nil {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM config WHERE key = ?", key); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := m.setConfig(ctx, key, v); err != nil {
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO config (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "+
+				"ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
+			key, v); err != nil {
 			return err
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if len(kv) > 0 {
+		m.touchArtifacts(ctx)
 	}
 	return nil
 }
@@ -268,6 +282,21 @@ func (m *Manager) GetSourceCache(ctx context.Context, url string) ([]byte, time.
 // PutSourceCache 写入机场原文缓存（convert.SourceCache 实现）。
 func (m *Manager) PutSourceCache(ctx context.Context, url string, content []byte) error {
 	return m.db.PutSourceCache(ctx, url, content)
+}
+
+// DeleteSourceCache 删除指定 URL 的机场原文缓存。
+func (m *Manager) DeleteSourceCache(ctx context.Context, url string) error {
+	return m.db.DeleteSourceCache(ctx, url)
+}
+
+// CountOrphanSourceCache 统计不再被任何机场引用的孤儿原文缓存条数。
+func (m *Manager) CountOrphanSourceCache(ctx context.Context) (int64, error) {
+	return m.db.CountOrphanSourceCache(ctx)
+}
+
+// PruneSourceCache 删除不再被任何机场引用的孤儿原文缓存，返回删除行数。
+func (m *Manager) PruneSourceCache(ctx context.Context) (int64, error) {
+	return m.db.PruneSourceCache(ctx)
 }
 
 // OutboundNodeFor 解析来源级出网节点：""=跟随设置页默认，direct=强制直连，

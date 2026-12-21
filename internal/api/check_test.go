@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -237,5 +239,19 @@ func TestAPICheckLastAfterRun(t *testing.T) {
 	}
 	if _, err := time.Parse(time.RFC3339, lastOut.At); err != nil {
 		t.Fatalf("at 非 RFC3339: %q", lastOut.At)
+	}
+}
+
+func TestAPICheckBadBodyAndURLError(t *testing.T) {
+	srv, _ := scr3TestServer(t)
+	if code, _, _ := postCheck(t, srv, `{bad`); code != http.StatusBadRequest {
+		t.Fatalf("bad json status=%d, want 400", code)
+	}
+	if code, _, _ := postCheck(t, srv, `{"ids":"not-array"}`); code != http.StatusBadRequest {
+		t.Fatalf("bad ids status=%d, want 400", code)
+	}
+	got := checkErrorText(&url.Error{Op: "Get", URL: "https://example.com/?token=secret", Err: errors.New("boom")})
+	if got != "boom" {
+		t.Fatalf("checkErrorText = %q, want boom", got)
 	}
 }

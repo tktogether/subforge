@@ -17,6 +17,8 @@ const unavailable = ref(false)
 function jobNameCn(name: string): string {
   if (name === 'rule-sources') return '规则源更新'
   if (name === 'subscheck') return '订阅可用性检测'
+  if (name === 'source-refresh') return '机场缓存刷新'
+  if (name === 'maintenance') return '日常维护与清理'
   return name
 }
 
@@ -86,7 +88,11 @@ onMounted(() => {
       <button class="sf-btn sf-btn--ghost sf-btn--sm" type="button" @click="load">重试</button>
     </div>
 
-    <div v-if="tasks.length === 0 && !unavailable && error === '' && !loading" class="sf-panel">
+    <div v-if="loading && tasks.length === 0" class="sf-panel" style="padding: 18px; display: flex; flex-direction: column; gap: 10px">
+      <span v-for="n in 4" :key="n" class="sf-skeleton" :style="{ width: 40 + n * 12 + '%' }" />
+    </div>
+
+    <div v-else-if="tasks.length === 0 && !unavailable && error === '' && !loading" class="sf-panel">
       <SfEmpty
         title="暂无任务记录"
         desc="任务按计划执行；记录保存在内存中，服务重启后清空。也可以在规则源页立即更新一次。"

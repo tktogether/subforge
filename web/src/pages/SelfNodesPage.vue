@@ -40,13 +40,16 @@ const pipelineItems = computed(() => {
   return items
 })
 
+const pipelineLoadWarning = ref('')
+
 async function loadSourcePipeline(): Promise<void> {
+  pipelineLoadWarning.value = ''
   try {
     const [source, list] = await Promise.all([endpoints.getSelfSourcePipeline(), endpoints.pipelines('')])
     pipeline.value = source.pipeline
     pipelineOptions.value = list.filter((p) => p.enabled).map((p) => ({ title: p.name, value: p.name }))
-  } catch {
-    // 来源处理配置读取失败不阻塞自建节点列表
+  } catch (err) {
+    pipelineLoadWarning.value = '自建节点处理管线配置加载失败：' + errorMessage(err)
   }
 }
 
@@ -88,25 +91,15 @@ const resource = {
 
 <template>
   <div>
-
-    <SfResourcePage
-      page-title="自建节点"
-      :columns="selfNodeColumns"
-      :fields="selfNodeFields"
-      :resource="resource"
-      empty-title="还没有自建节点"
-      empty-desc="添加一条标准分享链接（ss:// / vmess:// / vless:// / trojan:// / hysteria2://）。"
-    >
-      <template #cell-link="{ value }">
-        <span class="sf-mono link-cell" :title="String(value)">{{ value }}</span>
-      </template>
-    </SfResourcePage>
-
     <section class="sf-panel sf-rise sf-d1" data-testid="self-source-card" style="margin-bottom: 16px">
       <div class="sf-panel__head">
         <span class="sf-panel__title">自建节点处理</span>
       </div>
       <div class="sf-panel__body">
+        <div v-if="pipelineLoadWarning !== ''" class="sf-note sf-note--warn" style="margin-bottom: 10px">
+          <span class="sf-note__body">{{ pipelineLoadWarning }}</span>
+          <button class="sf-btn sf-btn--ghost sf-btn--sm" type="button" @click="loadSourcePipeline">重试</button>
+        </div>
         <p class="sf-field__hint" style="margin: 0 0 12px">
           自建节点先经过这条管线，再与机场来源合并；留空表示不处理。
         </p>
@@ -129,6 +122,19 @@ const resource = {
         </div>
       </div>
     </section>
+
+    <SfResourcePage
+      page-title="自建节点"
+      :columns="selfNodeColumns"
+      :fields="selfNodeFields"
+      :resource="resource"
+      empty-title="还没有自建节点"
+      empty-desc="添加一条标准分享链接（ss:// / vmess:// / vless:// / trojan:// / hysteria2://）。"
+    >
+      <template #cell-link="{ value }">
+        <span class="sf-mono link-cell" :title="String(value)">{{ value }}</span>
+      </template>
+    </SfResourcePage>
 
     <section class="sf-panel sf-rise sf-d2" style="margin-top: 16px" data-testid="self-node-formats">
       <button type="button" class="formats-head" @click="formatsOpen = !formatsOpen">

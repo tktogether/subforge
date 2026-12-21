@@ -11,6 +11,7 @@ import SfField from './SfField.vue'
 import SfSwitch from './SfSwitch.vue'
 import SfEmpty from './SfEmpty.vue'
 import SfInfoTip from './SfInfoTip.vue'
+import SfPagination from './SfPagination.vue'
 import { IconInbox, IconAlertTriangle } from '@tabler/icons-vue'
 
 type Row = Record<string, unknown>
@@ -50,14 +51,17 @@ const props = withDefaults(
   { pageDesc: '', readonlyMode: false, emptyTitle: '暂无数据', emptyDesc: '', addLabel: '新增' },
 )
 
-const { items, error, loading, load, save, destroy } = useCrud<Row>(props.resource)
+const { items, loadError, actionError, loading, refreshing, saving, deleting, load, save, destroy } = useCrud<Row>(props.resource)
 
 const dialog = ref(false)
 const draft = ref<Row>({})
 const editing = ref<Row | null>(null)
+const initialSnapshot = ref('')
+const dialogError = ref('')
 const page = ref(1)
 const itemsPerPage = ref(10)
-const loadError = ref('')
+
+const isDirty = computed(() => dialog.value && JSON.stringify(draft.value) !== initialSnapshot.value)
 
 const allColumns = computed<ResourceColumn[]>(() => {
   if (props.readonlyMode) {
@@ -115,35 +119,51 @@ function blank(): Row {
 }
 
 function reload(): void {
-  void load().then(() => {
-    loadError.value = error.value
-  })
+  void load()
 }
 
 function openCreate(): void {
-  draft.value = blank()
+  const next = blank()
+  draft.value = next
   editing.value = null
+  initialSnapshot.value = JSON.stringify(next)
+  dialogError.value = ''
   dialog.value = true
 }
 
 function openEdit(row: Row): void {
-  draft.value = { ...row }
+  const next = { ...row }
+  draft.value = next
   editing.value = row
+  initialSnapshot.value = JSON.stringify(next)
+  dialogError.value = ''
   dialog.value = true
 }
 
 async function submit(): Promise<void> {
+  if (saving.value) {
+    return
+  }
+  dialogError.value = ''
   const isCreate = editing.value === null
   const ok = await save(draft.value, editing.value)
   if (ok) {
     dialog.value = false
-    notify(isCreate ? '已新增' : '已更新')
+    if (loadError.value !== '') {
+      notify('已保存，但列表刷新失败，请点击重试', 'info')
+    } else {
+      notify(isCreate ? '已新增' : '已更新')
+    }
   } else {
-    notify(error.value, 'error')
+    dialogError.value = actionError.value
+    notify(actionError.value, 'error')
   }
 }
 
 async function askDelete(row: Row): Promise<void> {
+  if (deleting.value) {
+    return
+  }
   const name = typeof row['name'] === 'string' ? String(row['name']) : ''
   const ok = await confirmAction({
     title: '确认删除？',
@@ -155,7 +175,15 @@ async function askDelete(row: Row): Promise<void> {
     return
   }
   const done = await destroy(row)
-  notify(done ? '已删除' : error.value, done ? 'ok' : 'error')
+  if (done) {
+    if (loadError.value !== '') {
+      notify('已删除，但列表刷新失败，请点击重试', 'info')
+    } else {
+      notify('已删除')
+    }
+  } else {
+    notify(actionError.value, 'error')
+  }
 }
 
 reload()
@@ -183,29 +211,35 @@ reload()
     </div>
 
     <div class="sf-rise sf-d1">
-      <div class="res-bar">
-        <span class="sf-pagination__info">共 {{ items.length }} 条</span>
-        <span class="sf-spacer" />
-        <label class="res-size">
-          <span class="sf-faint" style="font-size: 12px">每页</span>
-          <span class="sf-select-wrap" style="width: 76px">
-            <select class="sf-select sf-select--sm" data-testid="page-size" :value="String(itemsPerPage)" @change="setPageSize(Number(($event.target as HTMLSelectElement).value))">
-              <option v-for="n in [10, 25, 50, 100]" :key="n" :value="String(n)">{{ n }}</option>
-            </select>
-          </span>
-        </label>
-      </div>
-
       <div class="sf-table-wrap">
+        <div v-if="refreshing" class="sf-table-progress" aria-hidden="true" />
         <table class="sf-table" data-testid="table">
           <thead>
             <tr>
               <th v-for="col in allColumns" :key="col.key" :style="{ width: col.width, textAlign: col.align }">{{ col.title }}</th>
             </tr>
           </thead>
-          <tbody>
-            <tr v-if="loading && items.length === 0">
-              <td v-for="col in allColumns" :key="col.key"><span class="sf-skeleton" style="width: 60%" /></td>
+          <tbody :class="{ 'is-refreshing': refreshing }">
+            <template v-if="loading && items.length === 0">
+              <tr v-for="n in 5" :key="'skeleton-' + n" data-testid="skeleton-row">
+                <td v-for="col in allColumns" :key="col.key">
+                  <span class="sf-skeleton" :style="{ width: 40 + ((n * 17 + col.key.length * 13) % 50) + '%' }" />
+                </td>
+              </tr>
+            </template>
+            <tr v-else-if="items.length === 0 && loadError !== ''" data-testid="error-state">
+              <td :colspan="allColumns.length" style="padding: 0">
+                <div class="sf-empty">
+                  <div class="sf-empty__icon" style="color: var(--sf-danger)">
+                    <IconAlertTriangle :size="28" :stroke-width="1.5" />
+                  </div>
+                  <div class="sf-empty__title">加载失败</div>
+                  <div class="sf-empty__desc">{{ loadError }}</div>
+                  <div class="sf-empty__action">
+                    <button class="sf-btn sf-btn--ghost sf-btn--sm" type="button" data-testid="retry-inline" @click="reload">重试</button>
+                  </div>
+                </div>
+              </td>
             </tr>
             <tr v-else-if="items.length === 0">
               <td :colspan="allColumns.length" style="padding: 0">
@@ -234,7 +268,7 @@ reload()
                       <button class="sf-btn sf-btn--subtle sf-btn--icon sf-btn--sm" type="button" aria-label="编辑" data-testid="edit" @click="openEdit(row)">
                         <IconPencil :size="15" :stroke-width="1.7" />
                       </button>
-                      <button class="sf-btn sf-btn--subtle sf-btn--icon sf-btn--sm sf-btn--del" type="button" aria-label="删除" data-testid="delete" @click="askDelete(row)">
+                      <button class="sf-btn sf-btn--subtle sf-btn--icon sf-btn--sm sf-btn--del" type="button" aria-label="删除" data-testid="delete" :disabled="deleting" @click="askDelete(row)">
                         <IconTrash :size="15" :stroke-width="1.7" />
                       </button>
                     </span>
@@ -247,15 +281,29 @@ reload()
         </table>
       </div>
 
-      <div v-if="items.length > itemsPerPage" class="sf-pagination" style="border: none; padding: 12px 2px">
-        <span class="sf-pagination__info">PAGE {{ page }} / {{ pageCount }}</span>
-        <span class="sf-spacer" />
-        <button class="sf-btn sf-btn--ghost sf-btn--icon sf-btn--sm" type="button" aria-label="上一页" :disabled="page <= 1" @click="page = page - 1">‹</button>
-        <button class="sf-btn sf-btn--ghost sf-btn--icon sf-btn--sm" type="button" aria-label="下一页" :disabled="page >= pageCount" @click="page = page + 1">›</button>
-      </div>
+      <SfPagination
+        v-if="items.length > 0"
+        :total="items.length"
+        :limit="itemsPerPage"
+        :offset="(page - 1) * itemsPerPage"
+        :page-sizes="[10, 25, 50, 100]"
+        style="border: none; padding: 12px 2px"
+        @update:offset="(next) => (page = Math.floor(next / itemsPerPage) + 1)"
+        @update:limit="setPageSize"
+      />
     </div>
 
-    <SfDialog :open="dialog" :label="editing === null ? 'CREATE' : 'EDIT'" :title="editing === null ? '新增' : '编辑'" @close="dialog = false">
+    <SfDialog
+      :open="dialog"
+      :label="editing === null ? 'CREATE' : 'EDIT'"
+      :title="editing === null ? '新增' : '编辑'"
+      :dirty="isDirty"
+      @close="dialog = false"
+    >
+      <div v-if="dialogError !== ''" class="sf-note sf-note--danger" role="alert" data-testid="dialog-error">
+        <IconAlertTriangle :size="16" :stroke-width="1.8" class="sf-note__icon" />
+        <span class="sf-note__body">{{ dialogError }}</span>
+      </div>
       <form class="sf-form" @submit.prevent="submit">
         <SfField v-for="field in formFields" :key="field.key" :hint="fieldHint(field)">
           <template #label>
@@ -288,43 +336,15 @@ reload()
           />
         </SfField>
       </form>
-      <template #foot>
-        <button class="sf-btn sf-btn--ghost" type="button" data-testid="dialog-cancel" @click="dialog = false">取消</button>
-        <button class="sf-btn sf-btn--primary" type="button" data-testid="dialog-submit" @click="submit">保存</button>
+      <template #foot="{ requestClose }">
+        <button class="sf-btn sf-btn--ghost" type="button" data-testid="dialog-cancel" :disabled="saving" @click="requestClose()">取消</button>
+        <button class="sf-btn sf-btn--primary" type="button" data-testid="dialog-submit" :disabled="saving" @click="submit">{{ saving ? '保存中…' : '保存' }}</button>
       </template>
     </SfDialog>
   </div>
 </template>
 
 <style scoped>
-.res-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 10px;
-}
-
-.res-size {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.sf-select--sm {
-  height: 28px;
-  font-size: 12.5px;
-  padding: 0 26px 0 8px;
-}
-
-.sf-select--sm + span {
-  display: none;
-}
-
-.sf-select-wrap::after {
-  right: 10px;
-  margin-top: -2px;
-}
-
 .sf-res-spin {
   animation: res-rotate 0.9s linear infinite;
 }

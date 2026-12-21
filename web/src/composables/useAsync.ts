@@ -17,29 +17,61 @@ export function errorDetail(err: unknown): string {
   return ''
 }
 
+export function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError'
+}
+
 export interface AsyncState<T> {
   data: Ref<T | null>
   error: Ref<string>
+  detail: Ref<string>
   loading: Ref<boolean>
+  refreshing: Ref<boolean>
   load: () => Promise<void>
 }
 
-export function useAsync<T>(loader: () => Promise<T>): AsyncState<T> {
+export function useAsync<T>(loader: (signal?: AbortSignal) => Promise<T>): AsyncState<T> {
   const data = ref<T | null>(null) as Ref<T | null>
   const error = ref('')
+  const detail = ref('')
   const loading = ref(false)
+  const refreshing = ref(false)
+  let seq = 0
+  let controller: AbortController | null = null
 
   async function load(): Promise<void> {
+    const mySeq = ++seq
+    if (controller !== null) {
+      controller.abort()
+    }
+    const myController = new AbortController()
+    controller = myController
+
+    const hasData = data.value !== null
     loading.value = true
+    refreshing.value = hasData
     error.value = ''
+    detail.value = ''
     try {
-      data.value = await loader()
+      const result = await loader(myController.signal)
+      if (mySeq !== seq) {
+        return
+      }
+      data.value = result
     } catch (err) {
+      if (mySeq !== seq || isAbortError(err) || myController.signal.aborted) {
+        return
+      }
       error.value = errorMessage(err)
+      detail.value = errorDetail(err)
     } finally {
-      loading.value = false
+      if (mySeq === seq) {
+        controller = null
+        loading.value = false
+        refreshing.value = false
+      }
     }
   }
 
-  return { data, error, loading, load }
+  return { data, error, detail, loading, refreshing, load }
 }

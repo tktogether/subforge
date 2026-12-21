@@ -5,13 +5,17 @@ package mrs
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/rules/provider"
+
+	"github.com/tktogether/subforge/internal/fsutil"
 )
 
 // DefaultTTL 是磁盘缓存的默认有效期（7 天）。
@@ -49,7 +53,7 @@ func GenerateFile(srcPath, dstPath, behavior, format string) error {
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 		return fmt.Errorf("创建目标目录: %w", err)
 	}
-	if err := os.WriteFile(dstPath, out, 0o644); err != nil {
+	if err := fsutil.WriteFileAtomic(dstPath, out, 0o644, false); err != nil {
 		return fmt.Errorf("写入目标文件 %s: %w", dstPath, err)
 	}
 	return nil
@@ -93,7 +97,44 @@ func GenerateCached(srcPath, cacheDir, behavior, format string, ttl time.Duratio
 		return nil, err
 	}
 	if err := os.MkdirAll(cacheDir, 0o755); err == nil {
-		_ = os.WriteFile(cp, out, 0o644)
+		_ = fsutil.WriteFileAtomic(cp, out, 0o644, false)
 	}
 	return out, nil
+}
+
+// PruneCache 删除 cacheDir 下超过 maxAge 的 .mrs 缓存文件。
+// 目录不存在或为空串时返回 (0, 0, nil)。
+func PruneCache(cacheDir string, maxAge time.Duration) (removed int, freedBytes int64, err error) {
+	if strings.TrimSpace(cacheDir) == "" {
+		return 0, 0, nil
+	}
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, 0, nil
+		}
+		return 0, 0, err
+	}
+	if maxAge <= 0 {
+		maxAge = DefaultTTL
+	}
+	now := time.Now()
+	for _, e := range entries {
+		if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".mrs") {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		if now.Sub(info.ModTime()) <= maxAge {
+			continue
+		}
+		full := filepath.Join(cacheDir, e.Name())
+		if rerr := os.Remove(full); rerr == nil {
+			removed++
+			freedBytes += info.Size()
+		}
+	}
+	return removed, freedBytes, nil
 }

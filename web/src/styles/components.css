@@ -538,10 +538,46 @@
 
 /* ===================== 表格 ===================== */
 .sf-table-wrap {
+  position: relative;
   border: 1px solid var(--sf-border);
   border-radius: var(--sf-radius-lg);
   background: var(--sf-surface);
   overflow-x: auto;
+}
+
+.sf-table-progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  overflow: hidden;
+  z-index: 2;
+  background: var(--sf-accent-dim);
+  pointer-events: none;
+}
+
+.sf-table-progress::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  background: var(--sf-accent);
+  animation: sf-table-indeterminate 1.2s var(--sf-ease-io) infinite;
+}
+
+@keyframes sf-table-indeterminate {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(310%);
+  }
+}
+
+.sf-table tbody.is-refreshing {
+  opacity: 0.72;
+  transition: opacity var(--sf-t-fast) var(--sf-ease);
 }
 
 .sf-table {
@@ -796,6 +832,11 @@
   color: var(--sf-accent);
 }
 
+.sf-stat__value--sm {
+  font-size: 17px;
+  line-height: 1.5;
+}
+
 .sf-stat__hint {
   font-size: 12px;
   color: var(--sf-text-muted);
@@ -840,6 +881,22 @@
   font: 500 11.5px/1 var(--sf-font-mono);
   color: var(--sf-text-faint);
   letter-spacing: 0.04em;
+}
+
+.sf-pagination__size {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sf-select--sm {
+  height: 28px;
+  font-size: 12.5px;
+  padding: 0 26px 0 8px;
+}
+
+.sf-pagination__size .sf-select-wrap::after {
+  right: 10px;
 }
 
 /* ===================== 工具行 ===================== */
@@ -935,6 +992,39 @@
 .sf-tip:hover::before,
 .sf-tip:focus-within::before {
   transform: translateX(-50%) rotate(45deg);
+}
+
+.sf-infotip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 0;
+  background: transparent;
+  color: var(--sf-text-faint);
+  cursor: help;
+  border-radius: var(--sf-radius-sm);
+  line-height: 1;
+}
+
+.sf-infotip:hover,
+.sf-infotip:focus-visible {
+  color: var(--sf-text);
+}
+
+.sf-infotip-pop {
+  position: fixed;
+  z-index: 130;
+  background: var(--sf-tooltip-bg);
+  color: var(--sf-tooltip-fg);
+  border: 1px solid var(--sf-tooltip-border);
+  border-radius: var(--sf-radius-sm);
+  padding: 7px 10px;
+  font: 400 12px/1.5 var(--sf-font-sans);
+  white-space: pre-line;
+  box-shadow: var(--sf-shadow);
+  pointer-events: auto;
+  word-break: break-word;
 }
 
 /* ===================== 对话框 ===================== */
@@ -1102,6 +1192,41 @@
   line-height: 1.5;
   color: var(--sf-text);
   pointer-events: auto;
+}
+
+.sf-toast--error {
+  border-color: oklch(from var(--sf-danger) l c h / 0.55);
+  border-left: 3px solid var(--sf-danger);
+}
+
+.sf-toast__icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+.sf-toast__content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.sf-toast__text {
+  overflow-wrap: anywhere;
+}
+
+.sf-toast__detail {
+  font-size: 12px;
+  color: var(--sf-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.sf-toast__close {
+  flex: none;
+  margin: -3px -6px -3px 0;
+  width: 24px;
+  height: 24px;
 }
 
 /* ===================== 分段选择器 ===================== */

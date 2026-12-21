@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/tktogether/subforge/internal/fsutil"
 	"github.com/tktogether/subforge/internal/manifest"
 	"github.com/tktogether/subforge/internal/store"
 )
@@ -185,7 +186,7 @@ func (m *Manager) RemoveRuleSource(ctx context.Context, name string) (string, er
 		var cleanup []error
 		if oldErr != nil {
 			cleanup = append(cleanup, fmt.Errorf("读取原始清单失败，未能恢复: %w", oldErr))
-		} else if werr := os.WriteFile(path, oldManifest, 0o644); werr != nil {
+		} else if werr := fsutil.WriteFileAtomic(path, oldManifest, 0, false); werr != nil {
 			cleanup = append(cleanup, fmt.Errorf("恢复规则源清单 %s: %w", path, werr))
 		}
 		return "", joinRuleSourceRenameInternal(fmt.Errorf("写规则源清单 %s: %w", path, err), cleanup)
@@ -195,7 +196,7 @@ func (m *Manager) RemoveRuleSource(ctx context.Context, name string) (string, er
 			var cleanup []error
 			if oldErr != nil {
 				cleanup = append(cleanup, fmt.Errorf("读取原始清单失败，未能恢复: %w", oldErr))
-			} else if werr := os.WriteFile(path, oldManifest, 0o644); werr != nil {
+			} else if werr := fsutil.WriteFileAtomic(path, oldManifest, 0, false); werr != nil {
 				cleanup = append(cleanup, fmt.Errorf("恢复规则源清单 %s: %w", path, werr))
 			}
 			return "", joinRuleSourceRenameInternal(fmt.Errorf("清理方案最终组覆盖: %w", err), cleanup)
@@ -485,7 +486,7 @@ func (m *Manager) RenameRuleSource(ctx context.Context, oldName, newName string)
 	// 5) 写清单。失败时恢复指针、版本文件与可能被截断的清单。
 	if err := manifest.SaveManifest(path, mf); err != nil {
 		var cleanup []error
-		if werr := os.WriteFile(path, oldManifest, 0o644); werr != nil {
+		if werr := fsutil.WriteFileAtomic(path, oldManifest, 0, false); werr != nil {
 			cleanup = append(cleanup, fmt.Errorf("恢复规则源清单 %s: %w", path, werr))
 		}
 		if pointerRenamed {
@@ -500,7 +501,7 @@ func (m *Manager) RenameRuleSource(ctx context.Context, oldName, newName string)
 	// 6) 方案绑定单事务。失败时恢复清单、指针与版本文件。
 	if err := m.db.UpdateProfileBindings(ctx, updates); err != nil {
 		var cleanup []error
-		if werr := os.WriteFile(path, oldManifest, 0o644); werr != nil {
+		if werr := fsutil.WriteFileAtomic(path, oldManifest, 0, false); werr != nil {
 			cleanup = append(cleanup, fmt.Errorf("恢复规则源清单 %s: %w", path, werr))
 		}
 		if pointerRenamed {

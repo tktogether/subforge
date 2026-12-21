@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { confirmAction, settleConfirm, confirmState } from './useConfirm'
+import { clearConfirmQueue, confirmAction, settleConfirm, confirmState } from './useConfirm'
 
 describe('useConfirm', () => {
   beforeEach(() => {
+    clearConfirmQueue()
     confirmState.open = false
     confirmState.options = null
     confirmState.resolve = null
@@ -34,16 +35,18 @@ describe('useConfirm', () => {
     expect(confirmState.open).toBe(false)
   })
 
-  it('连续两次 confirmAction 只有后一次被解析', async () => {
+  it('连续两次 confirmAction 按队列顺序弹出并逐个解析，绝不丢失旧 Promise', async () => {
     const first = confirmAction({ title: 'first' })
     const second = confirmAction({ title: 'second' })
+    expect(confirmState.options?.title).toBe('first')
+
+    settleConfirm(false)
+    await expect(first).resolves.toBe(false)
+    expect(confirmState.open).toBe(true)
+    expect(confirmState.options?.title).toBe('second')
+
     settleConfirm(true)
     await expect(second).resolves.toBe(true)
-    let firstSettled = false
-    void first.then(() => {
-      firstSettled = true
-    })
-    await Promise.resolve()
-    expect(firstSettled).toBe(false)
+    expect(confirmState.open).toBe(false)
   })
 })

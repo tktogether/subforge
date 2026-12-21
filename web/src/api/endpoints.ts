@@ -602,6 +602,59 @@ export interface ProfileInput {
   final_group?: FinalGroupConfig
 }
 
+export interface ArtifactAirportStatus {
+  airport_id: number
+  name: string
+  enabled: boolean
+  cache_present: boolean
+  cache_bytes: number
+  cache_age_sec: number
+  stale: boolean
+  content_hash_short: string
+}
+
+export interface ArtifactItemStatus {
+  token_masked: string
+  name: string
+  profile_id: number
+  target: string
+  version: number
+  body_bytes: number
+  generated_at: string
+  stale: boolean
+}
+
+export interface ArtifactStatusResponse {
+  enabled: boolean
+  version: number
+  refresh_minutes: number
+  auth_enabled: boolean
+  orphan_source_cache: number
+  fetch_cache: { files: number; bytes: number }
+  storage: { db_bytes: number; wal_bytes: number; schema_version: number }
+  airports: ArtifactAirportStatus[]
+  artifacts: ArtifactItemStatus[]
+}
+
+export interface ArtifactRebuildResponse {
+  ok: boolean
+  version: number
+  force_fetch: boolean
+  refreshed: number
+  orphan_pruned: number
+  cache_pruned_files: number
+  cache_freed_bytes: number
+  warnings: string[]
+}
+
+export interface BackupVerifyResult {
+  ok: boolean
+  integrity: string
+  schema_version: number
+  missing_tables: string[]
+  restore_hint: string
+}
+
 export interface VersionInfo {
   name: string
   version: string
@@ -631,7 +684,7 @@ export const endpoints = {
 
   listAirports: (): Promise<Airport[]> => api.get<{ airports: Airport[] }>('/api/airports').then((r) => r.airports),
   createAirport: (body: AirportInput): Promise<Airport> => api.post<{ airport: Airport }>('/api/airports', body).then((r) => r.airport),
-  updateAirport: (id: number, body: AirportInput): Promise<Airport> => api.put<{ airport: Airport }>('/api/airports/' + id, body).then((r) => r.airport),
+  updateAirport: (id: number, body: Partial<AirportInput>): Promise<Airport> => api.put<{ airport: Airport }>('/api/airports/' + id, body).then((r) => r.airport),
   deleteAirport: (id: number): Promise<OkResponse> => api.del<OkResponse>('/api/airports/' + id),
 
   // GET /api/groups?source=&source_prefix=1：不带参数=全部；source=空串=只看自定义层（§6.5 编码约定：URLSearchParams 保留 ?source=）。
@@ -768,6 +821,16 @@ export const endpoints = {
   previewProfileFinalGroup: (id: number, finalGroup: FinalGroupConfig): Promise<FinalGroupPreview> =>
     api.post<FinalGroupPreview>('/api/profiles/' + id + '/final-group/preview', { final_group: finalGroup }),
   deleteProfile: (id: number): Promise<OkResponse> => api.del<OkResponse>('/api/profiles/' + id),
+
+  artifactsStatus: (): Promise<ArtifactStatusResponse> => api.get<ArtifactStatusResponse>('/api/artifacts/status'),
+  rebuildArtifacts: (forceFetch = false): Promise<ArtifactRebuildResponse> =>
+    api.post<ArtifactRebuildResponse>('/api/artifacts/rebuild', {}, forceFetch ? { query: { force_fetch: 1 } } : undefined),
+  downloadBackup: (): Promise<Blob> => api.blob('/api/backup', { timeoutMs: 120000 }),
+  verifyBackup: (file: File | Blob): Promise<BackupVerifyResult> => {
+    const fd = new FormData()
+    fd.append('file', file, file instanceof File ? file.name : 'backup.db')
+    return api.upload<BackupVerifyResult>('/api/backup/verify', fd, { timeoutMs: 120000 })
+  },
 }
 
 export function subscribeUrl(origin: string, token: string): string {

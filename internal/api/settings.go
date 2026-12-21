@@ -53,6 +53,7 @@ func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 			s.writeAPIError(w, r, http.StatusBadRequest, err)
 			return
 		}
+		s.wakeArtifactRebuild()
 		items, err := m.ListSettings(r.Context())
 		if err != nil {
 			s.writeAPIError(w, r, http.StatusInternalServerError, err)

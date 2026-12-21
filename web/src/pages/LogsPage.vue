@@ -27,6 +27,7 @@ import {
 } from './logsView'
 
 const logs = ref<LogEntry[]>([])
+const pendingLogs = ref<LogEntry[]>([])
 const counts = ref<{ request: number; program: number } | null>(null)
 const keyword = ref('')
 const kindFilter = ref<KindFilter>('all')
@@ -40,6 +41,8 @@ const detailOpen = ref(false)
 let timer: ReturnType<typeof setInterval> | null = null
 let lastId = 0
 let serverStartedAt = ''
+let inFlight = false
+let fetchSeq = 0
 
 const KIND_OPTIONS: { title: string; value: KindFilter }[] = [
   { title: '全部', value: 'all' },
@@ -114,42 +117,72 @@ function kindBadgeClass(entry: LogEntry): string {
 }
 
 async function fetchLogs(force = false): Promise<void> {
+  if (inFlight && !force) return
+  const seq = ++fetchSeq
+  inFlight = true
   loading.value = true
   error.value = ''
   if (force) {
     logs.value = []
+    pendingLogs.value = []
     lastId = 0
     counts.value = null
   }
   try {
     let res = await endpoints.logs(lastId, { limit: 1000 })
+    if (seq !== fetchSeq) return
     // 服务端进程重启后 ID 从 1 重新开始；旧 since 永远拉不到新日志。
     if (serverChanged(serverStartedAt, res.startedAt)) {
       logs.value = []
+      pendingLogs.value = []
       lastId = 0
       counts.value = null
       res = await endpoints.logs(0, { limit: 1000 })
+      if (seq !== fetchSeq) return
     }
     if (res.startedAt !== undefined) {
       serverStartedAt = res.startedAt
     }
     const newEntries = res.logs ?? []
+    const incoming: LogEntry[] = []
     for (const entry of newEntries) {
       if (entry.id <= lastId) continue
-      logs.value.push(entry)
+      incoming.push(entry)
       lastId = entry.id
     }
-    if (logs.value.length > 1000) {
-      logs.value = logs.value.slice(-1000)
+    if (incoming.length > 0) {
+      const scrolledDown = !force && logs.value.length > 0 && typeof window !== 'undefined' && window.scrollY > 240
+      if (scrolledDown) {
+        pendingLogs.value.push(...incoming)
+      } else {
+        logs.value.push(...incoming)
+        if (logs.value.length > 1000) {
+          logs.value = logs.value.slice(-1000)
+        }
+      }
     }
     if (res.counts !== undefined) {
       counts.value = res.counts
     }
   } catch (err) {
+    if (seq !== fetchSeq) return
     error.value = errorMessage(err)
   } finally {
-    loading.value = false
+    if (seq === fetchSeq) {
+      inFlight = false
+      loading.value = false
+    }
   }
+}
+
+function flushPendingLogs(): void {
+  if (pendingLogs.value.length === 0) return
+  logs.value.push(...pendingLogs.value)
+  pendingLogs.value = []
+  if (logs.value.length > 1000) {
+    logs.value = logs.value.slice(-1000)
+  }
+  scrollToLatest()
 }
 
 function onAutoChange(value: boolean): void {
@@ -167,12 +200,16 @@ function onAutoChange(value: boolean): void {
 }
 
 function clear(): void {
-  const maxId = Math.max(lastId, ...logs.value.map((e) => e.id))
+  const maxId = Math.max(lastId, ...logs.value.map((e) => e.id), ...pendingLogs.value.map((e) => e.id))
   logs.value = []
+  pendingLogs.value = []
   lastId = maxId
 }
 
 function scrollToLatest(): void {
+  if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
   const latest = container.value?.querySelector('[data-testid="log-row"]')
   if (latest !== null && latest !== undefined && typeof latest.scrollIntoView === 'function') {
     latest.scrollIntoView({ block: 'start' })
@@ -264,9 +301,19 @@ onUnmounted(() => {
         </button>
         <button class="sf-btn sf-btn--subtle sf-btn--sm" type="button" data-testid="scroll-bottom" @click="scrollToLatest">
           <IconCrosshair :size="14" :stroke-width="1.8" />
-          定位到最新
+          回到最新（顶部）
         </button>
       </div>
+
+      <button
+        v-if="pendingLogs.length > 0"
+        type="button"
+        class="lg-pending-bar"
+        data-testid="logs-pending-banner"
+        @click="flushPendingLogs"
+      >
+        有 {{ pendingLogs.length }} 条新日志 · 点击查看
+      </button>
 
       <div v-if="error !== ''" class="sf-field__error" style="padding: 0 16px 10px" data-testid="log-error">{{ error }}</div>
 
@@ -406,12 +453,23 @@ onUnmounted(() => {
   }
 }
 
-/* 日志流 */
+/* 日志流：随页面自然滚动，消除嵌套双滚动条 */
 .lg-list {
   border-top: 1px solid var(--sf-border);
-  max-height: 640px;
-  overflow-y: auto;
   padding: 6px 0;
+}
+
+.lg-pending-bar {
+  width: 100%;
+  padding: 8px 16px;
+  border: 0;
+  border-top: 1px solid var(--sf-accent-border);
+  background: var(--sf-accent-dim);
+  color: var(--sf-accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
 }
 
 .lg-nomatch {

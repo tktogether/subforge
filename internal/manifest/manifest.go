@@ -16,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/tktogether/subforge/internal/fetch"
+	"github.com/tktogether/subforge/internal/fsutil"
 	"github.com/tktogether/subforge/internal/ini_rules"
 )
 
@@ -242,7 +243,7 @@ func (m Manifest) Update(ctx context.Context, opts ...UpdateOption) ([]UpdateRes
 					content = ini_rules.FormatRulesYAML(rules)
 				}
 			}
-			if err := os.WriteFile(fullPath, content, 0o644); err != nil {
+			if err := fsutil.WriteFileAtomic(fullPath, content, 0o644, false); err != nil {
 				r.Err = fmt.Errorf("写入 %s: %w", fullPath, err)
 				out[i] = r
 				return
@@ -335,7 +336,7 @@ func SaveProduct(dir, name, ext string, content []byte, retention int) (UpdateRe
 	version := time.Now().UTC().Format(versionWriteLayout)
 	filename := fmt.Sprintf("%s-%s.%s", name, version, ext)
 	fullPath := filepath.Join(dir, filename)
-	if err := os.WriteFile(fullPath, content, 0o644); err != nil {
+	if err := fsutil.WriteFileAtomic(fullPath, content, 0o644, false); err != nil {
 		return UpdateResult{}, fmt.Errorf("写入 %s: %w", fullPath, err)
 	}
 	pruneVersions(dir, name, ext, retention)

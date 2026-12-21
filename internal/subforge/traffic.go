@@ -1,9 +1,11 @@
 package subforge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +36,12 @@ type TrafficRefreshResult struct {
 	// Note 是"成功但有话要说"的说明，目前只有一种：上游不返回 subscription-userinfo，
 	// 于是这次只更新了节点数、流量保持未知。它不是错误，调用方不要按失败渲染。
 	Note string `json:"note,omitempty"`
+	// CacheUpdated 表示本次刷新是否更新了 source_cache（无旧缓存或原文变化）。
+	CacheUpdated bool `json:"cache_updated,omitempty"`
+	// Content 是本次成功拉取到的上游原文（不入 JSON），供 ?with_rules=1 复用消除双重拉取。
+	Content []byte `json:"-"`
+	// ContentChanged 表示无旧缓存或与旧 source_cache 字节不等（不入 JSON）。
+	ContentChanged bool `json:"-"`
 }
 
 // GetTrafficStrategy 读取流量聚合策略。
@@ -113,6 +121,19 @@ func (m *Manager) RefreshAirportTraffic(ctx context.Context, f *fetch.Fetcher) (
 		}(i, a)
 	}
 	wg.Wait()
+	// 整轮最多 bump 1 次：有源原文变化或刷新失败（失败收敛口径与 SourceRefreshJob 一致）。
+	needBump := false
+	for _, res := range results {
+		if res.ContentChanged || !res.OK {
+			needBump = true
+			break
+		}
+	}
+	if needBump {
+		if berr := m.BumpArtifactVersion(ctx); berr != nil {
+			log.Printf("[subforge] 刷新机场后 bump 订阅产物版本号失败: %v", berr)
+		}
+	}
 	// 审计裁剪失败不阻断刷新结果
 	_, _ = m.db.PruneFetchAudit(ctx, trafficAuditRetention)
 	return results, nil
@@ -142,6 +163,17 @@ func (m *Manager) refreshOneAirport(ctx context.Context, f *fetch.Fetcher, a Air
 	}
 	if res.Err != nil {
 		return fail(res.Err.Error())
+	}
+	if len(res.Content) > 0 {
+		out.Content = res.Content
+		old, _, ok, cerr := m.GetSourceCache(ctx, a.SubscriptionURL)
+		changed := cerr != nil || !ok || !bytes.Equal(old, res.Content)
+		if perr := m.PutSourceCache(ctx, a.SubscriptionURL, res.Content); perr != nil {
+			log.Printf("[subforge] 刷新机场 %s 写原文缓存失败: %v", a.Name, perr)
+			changed = false
+		}
+		out.ContentChanged = changed
+		out.CacheUpdated = changed
 	}
 	audit.OK = true
 	nodeCount := 0
@@ -187,7 +219,13 @@ func (m *Manager) RefreshAirportTrafficByID(ctx context.Context, f *fetch.Fetche
 	if err != nil {
 		return TrafficRefreshResult{}, err
 	}
-	return m.refreshOneAirport(ctx, f, *a), nil
+	res := m.refreshOneAirport(ctx, f, *a)
+	if res.ContentChanged || !res.OK {
+		if berr := m.BumpArtifactVersion(ctx); berr != nil {
+			log.Printf("[subforge] 刷新机场 %s 后 bump 订阅产物版本号失败: %v", a.Name, berr)
+		}
+	}
+	return res, nil
 }
 
 // PreviewTraffic 用已存数据按给定策略试算聚合结果，不落库、不访问网络。

@@ -121,8 +121,7 @@ async function askDelete(s: Script): Promise<void> {
     notify('已删除')
     await load()
   } catch (err) {
-    error.value = errorMessage(err)
-    errorDetailText.value = errorDetail(err)
+    notify('删除失败：' + errorMessage(err), 'error')
   }
 }
 

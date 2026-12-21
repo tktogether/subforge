@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { endpoints, subscribeUrl, type Profile, type SubToken, type TrafficStrategy, type TrafficUsage, type TrafficRefreshResponse } from '../api/endpoints'
+import { RouterLink } from 'vue-router'
+import { endpoints, subscribeUrl, type Profile, type SubToken, type TrafficStrategy, type TrafficUsage } from '../api/endpoints'
 import { errorMessage } from '../composables/useAsync'
 import { notify } from '../composables/useNotify'
 import { confirmAction } from '../composables/useConfirm'
@@ -17,12 +18,15 @@ import { IconPlus, IconCopy, IconPencil, IconTrash, IconRefresh } from '@tabler/
 // 方案（Profile）列表：令牌可以绑定方案，绑定后该订阅只使用该方案的规则与分组。
 // 拉取失败降级为「只有未分配」，不阻塞令牌列表本身。
 const profiles = ref<Profile[]>([])
+const profilesWarning = ref('')
 
 async function loadProfiles(): Promise<void> {
+  profilesWarning.value = ''
   try {
     profiles.value = await endpoints.listProfiles()
-  } catch {
+  } catch (err) {
     profiles.value = []
+    profilesWarning.value = '方案列表加载失败：' + errorMessage(err)
   }
 }
 
@@ -65,13 +69,19 @@ interface TokenForm {
 }
 const tokenDialog = ref(false)
 const editingToken = ref<SubToken | null>(null)
+const tokenSaving = ref(false)
+const tokenError = ref('')
+const tokenSnapshot = ref('')
 function emptyTokenForm(): TokenForm {
   return { token: '', name: '', profile_id: 0 }
 }
 const tokenForm = ref<TokenForm>(emptyTokenForm())
+const tokenDirty = computed(() => JSON.stringify(tokenForm.value) !== tokenSnapshot.value)
 function openCreateToken(): void {
   editingToken.value = null
   tokenForm.value = emptyTokenForm()
+  tokenSnapshot.value = JSON.stringify(tokenForm.value)
+  tokenError.value = ''
   tokenDialog.value = true
 }
 function openEditToken(t: SubToken): void {
@@ -81,9 +91,14 @@ function openEditToken(t: SubToken): void {
     name: t.name,
     profile_id: t.profile_id ?? 0,
   }
+  tokenSnapshot.value = JSON.stringify(tokenForm.value)
+  tokenError.value = ''
   tokenDialog.value = true
 }
 async function saveToken(): Promise<void> {
+  if (tokenSaving.value) return
+  tokenSaving.value = true
+  tokenError.value = ''
   try {
     const f = tokenForm.value
     if (editingToken.value === null) {
@@ -100,11 +115,14 @@ async function saveToken(): Promise<void> {
         profile_id: f.profile_id,
       })
     }
+    tokenSnapshot.value = JSON.stringify(tokenForm.value)
     tokenDialog.value = false
     await loadTokens()
     notify('已保存', 'ok')
   } catch (err) {
-    notify(errorMessage(err), 'error')
+    tokenError.value = errorMessage(err)
+  } finally {
+    tokenSaving.value = false
   }
 }
 async function deleteToken(t: SubToken): Promise<void> {
@@ -117,8 +135,8 @@ async function deleteToken(t: SubToken): Promise<void> {
   if (!ok) return
   try {
     await endpoints.deleteToken(t.token)
-    await loadTokens()
     if (selectedToken.value === t.token) selectedToken.value = ''
+    await loadTokens()
     notify('已删除', 'ok')
   } catch (err) {
     notify(errorMessage(err), 'error')
@@ -160,6 +178,8 @@ const total = ref<string>('sum')
 const expire = ref<string>('min')
 
 const savingStrategy = ref(false)
+const strategyLoadError = ref('')
+const strategyLoaded = ref(false)
 const previewHeader = ref('')
 const previewUsage = ref<TrafficUsage | null>(null)
 const previewOk = ref<boolean | null>(null)
@@ -199,6 +219,7 @@ function applyQuick(combo: string): void {
 }
 
 async function loadStrategy(): Promise<void> {
+  strategyLoadError.value = ''
   try {
     const r = await endpoints.getTrafficStrategy()
     const s = r.strategy
@@ -207,12 +228,15 @@ async function loadStrategy(): Promise<void> {
     download.value = s.download ?? 'sum'
     total.value = s.total ?? 'sum'
     expire.value = s.expire ?? 'min'
+    strategyLoaded.value = true
   } catch (err) {
-    notify(errorMessage(err), 'error')
+    strategyLoaded.value = false
+    strategyLoadError.value = errorMessage(err)
   }
 }
 
 async function saveStrategy(): Promise<void> {
+  if (!strategyLoaded.value || savingStrategy.value) return
   savingStrategy.value = true
   try {
     const r = await endpoints.setTrafficStrategy(strategyObj.value)
@@ -244,23 +268,6 @@ async function previewStrategy(): Promise<void> {
     notify(errorMessage(err), 'error')
   } finally {
     previewing.value = false
-  }
-}
-
-// ---------- Block 4: refresh ----------
-const refreshLoading = ref(false)
-const refreshError = ref('')
-const refreshResult = ref<TrafficRefreshResponse | null>(null)
-async function refreshAll(): Promise<void> {
-  refreshLoading.value = true
-  refreshError.value = ''
-  try {
-    const r = await endpoints.refreshAllAirports(true)
-    refreshResult.value = r
-  } catch (err) {
-    refreshError.value = errorMessage(err)
-  } finally {
-    refreshLoading.value = false
   }
 }
 
@@ -325,7 +332,10 @@ onMounted(() => {
           刷新
         </button>
       </div>
-      <div v-if="tokens.length === 0 && errorTokens === ''" data-testid="token-empty">
+      <div v-if="loadingTokens && tokens.length === 0" style="padding: 16px; display: flex; flex-direction: column; gap: 10px">
+        <span v-for="n in 3" :key="n" class="sf-skeleton" :style="{ width: 45 + n * 14 + '%' }" />
+      </div>
+      <div v-else-if="tokens.length === 0 && errorTokens === ''" data-testid="token-empty">
         <SfEmpty title="还没有令牌" desc="点击「新建令牌」创建第一个访问凭据。" />
       </div>
       <div v-else-if="errorTokens !== ''" class="sf-field__error" style="padding: 0 18px 14px">{{ errorTokens }}</div>
@@ -363,11 +373,15 @@ onMounted(() => {
         <button class="sf-btn sf-btn--subtle sf-btn--sm" type="button" data-testid="preview-btn" :disabled="previewing" @click="previewStrategy">
           {{ previewing ? '试算中…' : '试算' }}
         </button>
-        <button class="sf-btn sf-btn--primary sf-btn--sm" type="button" data-testid="save-strategy-btn" :disabled="savingStrategy" @click="saveStrategy">
+        <button class="sf-btn sf-btn--primary sf-btn--sm" type="button" data-testid="save-strategy-btn" :disabled="savingStrategy || !strategyLoaded" @click="saveStrategy">
           {{ savingStrategy ? '保存中…' : '保存策略' }}
         </button>
       </div>
       <div class="sf-panel__body">
+        <div v-if="strategyLoadError !== ''" class="sf-note sf-note--danger" style="margin-bottom: 12px">
+          <span class="sf-note__body">加载当前流量策略失败（已禁用保存防止覆盖）：{{ strategyLoadError }}</span>
+          <button class="sf-btn sf-btn--ghost sf-btn--sm" type="button" @click="loadStrategy">重试</button>
+        </div>
         <div class="sb-strategy">
           <SfField label="整体预设" hint="选预设会自动填入 4 个字段，仍可手工修改">
             <span class="sf-select-wrap">
@@ -448,59 +462,23 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- 刷新全部机场 -->
-    <section class="sf-panel sf-rise sf-d4" data-testid="block-refresh">
-      <div class="sf-panel__head">
-        <span class="sf-panel__title">刷新全部机场</span>
-        <span class="sf-spacer" />
-        <button class="sf-btn sf-btn--ghost sf-btn--sm" type="button" data-testid="refresh-btn" :disabled="refreshLoading" @click="refreshAll">
-          <IconRefresh :size="14" :stroke-width="1.8" :class="{ 'sb-spin': refreshLoading }" />
-          {{ refreshLoading ? '刷新中…' : '立即刷新全部机场' }}
-        </button>
-      </div>
-      <div class="sf-panel__body">
-        <p class="sf-field__hint" style="margin: 0 0 4px">
-          逐个请求机场的订阅地址，更新节点、流量与规则源。刷新失败时保留上一次成功获取的余额。
-        </p>
-        <div v-if="refreshError !== ''" data-testid="refresh-error" class="sf-field__error">{{ refreshError }}</div>
-        <p v-if="refreshResult !== null" data-testid="refresh-summary" class="sf-faint" style="font-size: 12.5px">
-          成功 {{ refreshResult.ok }} 个，失败 {{ refreshResult.fail }} 个
-        </p>
-        <div v-if="refreshResult !== null && (refreshResult.results?.length ?? 0) > 0" class="sf-table-wrap" data-testid="refresh-table">
-          <table class="sf-table">
-            <thead><tr><th>名称</th><th style="width: 70px">成功</th><th style="text-align: right; width: 80px">节点数</th><th>错误</th></tr></thead>
-            <tbody>
-              <tr v-for="r in refreshResult?.results ?? []" :key="r.airport_id" data-testid="refresh-row">
-                <td>{{ r.name }}</td>
-                <td>
-                  <span class="sf-status">
-                    <span class="sf-led" :class="r.ok ? 'sf-led--ok' : 'sf-led--danger'" />
-                    <span>{{ r.ok ? '是' : '否' }}</span>
-                  </span>
-                </td>
-                <td class="sf-table__num" style="text-align: right">{{ r.node_count }}</td>
-                <td><span class="sf-faint" style="font-size: 12px">{{ r.err }}</span></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p v-if="refreshResult !== null && (refreshResult.results?.length ?? 0) === 0" data-testid="refresh-empty" class="sf-faint" style="font-size: 12.5px">
-          还没有刷新结果。
-        </p>
-      </div>
-    </section>
+    <SfNote tone="info" class="sf-rise sf-d4" data-testid="block-refresh-link">
+      节点与缓存同步已统一至 <RouterLink to="/airports" style="color: var(--sf-accent); font-weight: 600">机场页</RouterLink>，避免重复入口；如需强制重建预生成产物或导出备份，请前往 <RouterLink to="/settings" style="color: var(--sf-accent); font-weight: 600">设置页</RouterLink>。
+    </SfNote>
 
     <!-- 令牌编辑 -->
-    <SfDialog :open="tokenDialog" :label="editingToken ? 'EDIT TOKEN' : 'CREATE TOKEN'" :title="editingToken ? '编辑令牌' : '新建令牌'" @close="tokenDialog = false">
+    <SfDialog :open="tokenDialog" :label="editingToken ? 'EDIT TOKEN' : 'CREATE TOKEN'" :title="editingToken ? '编辑令牌' : '新建令牌'" :dirty="tokenDirty" @close="!tokenSaving && (tokenDialog = false)">
+      <div v-if="tokenError !== ''" class="sf-note sf-note--danger" data-testid="token-dialog-error" style="margin-bottom: 10px">{{ tokenError }}</div>
+      <div v-if="profilesWarning !== ''" class="sf-note sf-note--warn" style="margin-bottom: 10px">{{ profilesWarning }}</div>
       <SfField hint="留空由系统生成，或填写唯一值" label="令牌">
-        <input v-model="tokenForm.token" class="sf-input sf-input--mono" data-testid="token-field" :disabled="editingToken !== null" spellcheck="false" />
+        <input v-model="tokenForm.token" class="sf-input sf-input--mono" data-testid="token-field" :disabled="editingToken !== null || tokenSaving" spellcheck="false" />
       </SfField>
       <SfField hint="用于区分用途，例如设备名称" label="名称">
-        <input v-model="tokenForm.name" class="sf-input" data-testid="name-field" spellcheck="false" />
+        <input v-model="tokenForm.name" class="sf-input" data-testid="name-field" :disabled="tokenSaving" spellcheck="false" />
       </SfField>
       <SfField label="方案">
         <span class="sf-select-wrap">
-          <select v-model="tokenForm.profile_id" class="sf-select" data-testid="token-profile">
+          <select v-model="tokenForm.profile_id" class="sf-select" data-testid="token-profile" :disabled="tokenSaving">
             <option v-for="opt in profileOptions" :key="opt.value" :value="opt.value">{{ opt.title }}</option>
           </select>
         </span>
@@ -508,9 +486,9 @@ onMounted(() => {
       <SfNote tone="info" data-testid="token-profile-hint">
         令牌只作为访问凭据；目标格式、模板、管线与节点筛选由绑定的方案决定。
       </SfNote>
-      <template #foot>
-        <button class="sf-btn sf-btn--subtle" type="button" @click="tokenDialog = false">取消</button>
-        <button class="sf-btn sf-btn--primary" type="button" data-testid="token-save" @click="saveToken">保存</button>
+      <template #foot="{ requestClose }">
+        <button class="sf-btn sf-btn--subtle" type="button" :disabled="tokenSaving" @click="requestClose()">取消</button>
+        <button class="sf-btn sf-btn--primary" type="button" data-testid="token-save" :disabled="tokenSaving" @click="saveToken">{{ tokenSaving ? '保存中…' : '保存' }}</button>
       </template>
     </SfDialog>
   </div>

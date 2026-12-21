@@ -15,6 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/tktogether/subforge/internal/fsutil"
 	"github.com/tktogether/subforge/internal/manifest"
 	"github.com/tktogether/subforge/internal/model"
 	"github.com/tktogether/subforge/internal/subcfg"
@@ -154,16 +155,10 @@ func (m *Manager) EnsureRuleManifest(ctx context.Context, force bool) (string, b
 	if exists && !force {
 		return path, false, nil
 	}
-	if exists && force {
-		oldBytes, rerr := os.ReadFile(path)
-		if rerr == nil {
-			_ = os.WriteFile(path+".bak", oldBytes, 0o644)
-		}
-	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return path, false, err
 	}
-	if err := os.WriteFile(path, []byte(RuleManifestTemplate()), 0o644); err != nil {
+	if err := fsutil.WriteFileAtomic(path, []byte(RuleManifestTemplate()), 0o644, exists && force); err != nil {
 		return path, false, err
 	}
 	return path, true, nil
@@ -278,15 +273,8 @@ func saveCurrentVersions(dir string, versions map[string]string) error {
 	}
 	b = append(b, '\n')
 	path := currentVersionsPath(dir)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return fmt.Errorf("写当前版本状态 %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		// Windows 上目标文件被占用时 Rename 会失败，退回直写（内容很短，撕裂窗口可忽略）。
-		if werr := os.WriteFile(path, b, 0o644); werr != nil {
-			return fmt.Errorf("写当前版本状态 %s: %w", path, werr)
-		}
+	if err := fsutil.WriteFileAtomic(path, b, 0o644, true); err != nil {
+		return fmt.Errorf("写当前版本状态 %s: %w", path, err)
 	}
 	return nil
 }

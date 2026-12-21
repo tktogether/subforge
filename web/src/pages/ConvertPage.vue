@@ -9,6 +9,7 @@ import {
 import { errorMessage } from '../composables/useAsync'
 import { copyText } from '../utils/clipboard'
 import SfPageHead from '../components/ui/SfPageHead.vue'
+import SfTabs from '../components/ui/SfTabs.vue'
 import SfField from '../components/ui/SfField.vue'
 import SfSwitch from '../components/ui/SfSwitch.vue'
 import SfNote from '../components/ui/SfNote.vue'
@@ -100,6 +101,29 @@ async function loadMeta(): Promise<void> {
   }
 }
 
+const activeTab = ref('convert')
+const cvTabs = [
+  { value: 'convert', label: '格式转换' },
+  { value: 'diff', label: '产物对比' },
+]
+const resultParamsSnap = ref('')
+const resultStale = computed(() => result.value !== null && currentParamsKey() !== resultParamsSnap.value)
+
+function currentParamsKey(): string {
+  return JSON.stringify({
+    t: selectedTarget.value,
+    u: urls.value,
+    x: text.value,
+    y: types.value,
+    i: include.value,
+    e: exclude.value,
+    p: pipeline.value,
+    c: configValue.value,
+    s: sort.value,
+    l: list.value,
+  })
+}
+
 async function submit(): Promise<void> {
   if (urls.value.trim() === '' && text.value.trim() === '') {
     error.value = 'URL 与文本不能同时为空'
@@ -108,6 +132,7 @@ async function submit(): Promise<void> {
   loading.value = true
   error.value = ''
   result.value = null
+  const snap = currentParamsKey()
   try {
     result.value = await endpoints.convert({
       target: selectedTarget.value,
@@ -122,6 +147,7 @@ async function submit(): Promise<void> {
       list: list.value,
       override: '',
     })
+    resultParamsSnap.value = snap
   } catch (err) {
     error.value = errorMessage(err)
   } finally {
@@ -198,7 +224,9 @@ onUnmounted(() => {
       </template>
     </SfPageHead>
 
-    <div class="cv-workbench sf-rise sf-d1">
+    <SfTabs v-model="activeTab" :tabs="cvTabs" class="sf-rise sf-d1" style="margin-bottom: 14px" />
+
+    <div v-show="activeTab === 'convert'" class="cv-workbench sf-rise sf-d1">
       <!-- 左：参数台 -->
       <section class="sf-panel" data-testid="convert-input-card">
         <div class="sf-panel__head">
@@ -306,6 +334,7 @@ onUnmounted(() => {
         <div class="sf-panel__head">
           <span class="sf-label-mono">OUTPUT / 转换结果</span>
           <span v-if="result !== null" class="sf-badge sf-badge--accent">{{ result.format }}</span>
+          <span v-if="resultStale" class="sf-badge sf-badge--warn">参数已变更，请重新转换</span>
           <span class="sf-spacer" />
           <template v-if="result !== null">
             <button class="sf-btn sf-btn--ghost sf-btn--sm" type="button" data-testid="copy" @click="copy">
@@ -320,8 +349,13 @@ onUnmounted(() => {
           </template>
         </div>
 
+        <div v-if="error !== ''" class="sf-note sf-note--danger" style="margin: 14px 18px 0">{{ error }}</div>
+
+        <div v-if="loading" style="padding: 20px; display: flex; flex-direction: column; gap: 10px">
+          <span v-for="n in 6" :key="n" class="sf-skeleton" :style="{ width: 35 + n * 10 + '%' }" />
+        </div>
         <SfEmpty
-          v-if="result === null"
+          v-else-if="result === null"
           title="还没有转换结果"
           desc="填写左侧参数后点击「执行转换」，产物会在这里输出。"
         >
@@ -362,10 +396,8 @@ onUnmounted(() => {
       </section>
     </div>
 
-    <div v-if="error !== ''" class="sf-note sf-note--danger sf-rise" style="margin-top: 16px">{{ error }}</div>
-
     <!-- 产物对比 -->
-    <section class="sf-panel sf-rise sf-d2" data-testid="diff-card" style="margin-top: 16px">
+    <section v-show="activeTab === 'diff'" class="sf-panel sf-rise sf-d2" data-testid="diff-card">
       <div class="sf-panel__head">
         <span class="sf-panel__title">产物对比</span>
         <SfInfoTip text="「-」表示仅在左侧存在，「+」表示仅在右侧存在；同一行被修改时会先删除再新增。" />

@@ -5,11 +5,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -71,6 +74,9 @@ type Server struct {
 	// 5s 轮询 × 每轮必打 = 日志噪音（绑定停用方案的令牌一天可刷 ≈1.7 万行）。
 	// 按「令牌+原因」记上次状态，只在问题出现/消失的迁移沿各记一行。
 	artifactSkips artifactSkipThrottle
+	// artifactWake 用于写路径/刷新路径非阻塞唤醒后台重建器，消除 5s 轮询延迟。
+	artifactWakeOnce sync.Once
+	artifactWake     chan struct{}
 }
 
 // 默认请求超时：上游订阅偶尔很慢，但一个请求不该挂住连接池。
@@ -130,15 +136,28 @@ func (s *Server) SetSubManager(m *subforge.Manager) {
 	s.subManager = m
 	// 控制台建的管线也要能被 pipeline=<name> 选中：引擎本身只认模板，
 	// 不接这一步的话界面上列得出的名字拿去跑转换会直接报「未找到命名管线」。
-	if s.engine != nil {
-		s.engine.ExtraPipelines = s.uiPipelineSpecs
+	if s.engine == nil {
+		return
 	}
+	s.engine.ExtraPipelines = s.uiPipelineSpecs
 	// 脚本库同样要注入：命名管线里的 ref=<脚本名> 只有拿到 resolver 才编译得出来。
 	// 不接这一步，「脚本」页建的脚本在转换/订阅链路里 100% 报「脚本步骤需要脚本库支持」；
 	// 顺带让 src= 内联脚本也真正受 script.enabled 这个安全开关约束（resolver 为 nil 时
 	// resolveScriptSrc 会跳过启用检查）。
-	if s.engine != nil {
+	if m != nil {
 		s.engine.ScriptResolver = m.ScriptResolver()
+		s.engine.OnSourceChanged = func(ctx context.Context) {
+			newVer, err := m.DB().BumpArtifactVersion(ctx)
+			if err != nil {
+				s.logger.Printf("[convert] 源缓存变化后 bump 订阅产物版本号失败: %v", err)
+			} else if slot, ok := ctx.Value(sourceChangedHookKey{}).(*atomic.Int64); ok && slot != nil {
+				slot.Store(newVer)
+			}
+			s.wakeArtifactRebuild()
+		}
+	} else {
+		s.engine.ScriptResolver = nil
+		s.engine.OnSourceChanged = nil
 	}
 }
 
@@ -193,6 +212,10 @@ func (s *Server) Routes() http.Handler {
 		r.Get("/logs", s.handleAPILogs)
 		r.Post("/convert", s.handleAPIConvert)
 		r.Post("/diff", s.handleAPIDiff)
+		r.Get("/artifacts/status", s.handleAPIArtifactsStatus)
+		r.Post("/artifacts/rebuild", s.handleAPIArtifactsRebuild)
+		r.Get("/backup", s.handleAPIBackup)
+		r.Post("/backup/verify", s.handleAPIBackupVerify)
 	})
 
 	// 订阅管理路由

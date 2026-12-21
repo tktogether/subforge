@@ -194,6 +194,7 @@ func (s *Server) handleAPIRuleSourceImport(w http.ResponseWriter, r *http.Reques
 		s.writeAPIError(w, r, http.StatusInternalServerError, err)
 		return
 	}
+	s.wakeArtifactRebuild()
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"added":     res.Added,
 		"skipped":   res.Skipped,
@@ -298,6 +299,7 @@ func (s *Server) handleAPIRuleSourcesUpdate(w http.ResponseWriter, r *http.Reque
 		s.writeRuleSourceFailure(w, msg, ruleSourceResults(results))
 		return
 	}
+	s.wakeArtifactRebuild()
 	s.writeJSON(w, http.StatusOK, map[string]any{"results": ruleSourceResults(results)})
 }
 
@@ -315,7 +317,7 @@ func (s *Server) updateAirportRuleSource(ctx context.Context, m *subforge.Manage
 		res.Err = fmt.Errorf("机场不存在: %w", err)
 		return res
 	}
-	ir, _, err := s.importRulesToLibrary(ctx, m, a, subforge.ImportOptions{CreateGroups: true, EnableRules: true})
+	ir, _, err := s.importRulesToLibrary(ctx, m, a, subforge.ImportOptions{CreateGroups: true, EnableRules: true}, nil)
 	if err != nil {
 		res.Err = err
 		return res
@@ -366,6 +368,7 @@ func (s *Server) handleAPIRuleSourcesRollback(w http.ResponseWriter, r *http.Req
 		s.writeAPIError(w, r, http.StatusInternalServerError, err)
 		return
 	}
+	s.wakeArtifactRebuild()
 	s.writeJSON(w, http.StatusOK, map[string]any{"path": path})
 }
 
@@ -595,6 +598,7 @@ func (s *Server) handleAPIRuleSourcesRemove(w http.ResponseWriter, r *http.Reque
 		s.writeAPIError(w, r, http.StatusInternalServerError, err)
 		return
 	}
+	s.wakeArtifactRebuild()
 	s.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path})
 }
 
@@ -626,6 +630,7 @@ func (s *Server) handleAPIRuleSourcesUpdateOne(w http.ResponseWriter, r *http.Re
 			s.writeRuleSourceFailure(w, res.Err, ruleSourceResults([]manifest.UpdateResult{res}))
 			return
 		}
+		s.wakeArtifactRebuild()
 		s.writeJSON(w, http.StatusOK, map[string]any{"results": ruleSourceResults([]manifest.UpdateResult{res})})
 		return
 	}
@@ -652,6 +657,7 @@ func (s *Server) handleAPIRuleSourcesUpdateOne(w http.ResponseWriter, r *http.Re
 			"err":        errStr,
 		})
 	}
+	s.wakeArtifactRebuild()
 	s.writeJSON(w, http.StatusOK, map[string]any{"results": out})
 }
 
@@ -743,5 +749,6 @@ func (s *Server) handleAPIRuleSourceRename(w http.ResponseWriter, r *http.Reques
 		s.writeAPIError(w, r, http.StatusBadRequest, err)
 		return
 	}
+	s.wakeArtifactRebuild()
 	s.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "manifest_path": path, "name": strings.TrimSpace(req.NewName)})
 }

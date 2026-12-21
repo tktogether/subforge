@@ -11,7 +11,7 @@ import SfDialog from '../components/ui/SfDialog.vue'
 import SfEmpty from '../components/ui/SfEmpty.vue'
 import SfInfoTip from '../components/ui/SfInfoTip.vue'
 import { formatBytes } from '../format'
-import { IconRefresh, IconPlus, IconDatabase, IconSearch, IconAlertTriangle } from '@tabler/icons-vue'
+import { IconRefresh, IconPlus, IconDatabase, IconSearch, IconAlertTriangle, IconX, IconChevronDown } from '@tabler/icons-vue'
 
 const loading = ref(false)
 const error = ref('')
@@ -71,12 +71,15 @@ const updatingAll = ref(false)
 
 const updateResults = ref<RuleSourceUpdateResult[]>([])
 const showUpdateResults = ref(false)
+const manifestOpen = ref(false)
+const optionsWarning = ref('')
 
 async function loadSelfNodes(): Promise<void> {
   try {
     selfNodes.value = await endpoints.listSelfNodes()
-  } catch {
+  } catch (err) {
     selfNodes.value = []
+    optionsWarning.value = '出网节点列表加载失败：' + errorMessage(err)
   }
 }
 
@@ -105,9 +108,15 @@ async function updateAll(): Promise<void> {
   updatingAll.value = true
   try {
     const r = await endpoints.updateRuleSources()
-    updateResults.value = r.results ?? []
+    const list = r.results ?? []
+    updateResults.value = list
     showUpdateResults.value = true
-    notify('更新完成', 'ok')
+    const failCount = list.filter((it) => it.err !== '').length
+    if (failCount > 0) {
+      notify(`更新完成：${list.length - failCount} 成功，${failCount} 失败`, 'error')
+    } else {
+      notify('更新完成（' + list.length + ' 项）', 'ok')
+    }
     await load()
   } catch (err) {
     showUpdateFailure(err)
@@ -285,8 +294,17 @@ async function updateOne(name: string): Promise<void> {
   updatingOne.value = name
   try {
     const r = await endpoints.updateRuleSourceOne(name)
-    updateResults.value = r.results ?? []
+    const list = r.results ?? []
+    updateResults.value = list
     showUpdateResults.value = true
+    const item = list[0]
+    if (item && item.err !== '') {
+      notify(`更新 ${name} 失败：${item.err}`, 'error')
+    } else if (item && item.from_cache) {
+      notify(`${name} 命中缓存，无变更`, 'info')
+    } else {
+      notify(`已更新 ${name}`, 'ok')
+    }
     await load()
   } catch (err) {
     showUpdateFailure(err)
@@ -324,9 +342,11 @@ const rulesImporting = ref(false)
 const rulesTotalPages = computed(() => Math.max(1, Math.ceil(rulesTotal.value / rulesLimit)))
 const rulesPage = computed(() => Math.floor(rulesOffset.value / rulesLimit) + 1)
 
+let rulesSeq = 0
 async function loadRules(): Promise<void> {
   const src = rulesSource.value
   if (src === null) return
+  const seq = ++rulesSeq
   rulesLoading.value = true
   rulesError.value = ''
   try {
@@ -335,13 +355,17 @@ async function loadRules(): Promise<void> {
       offset: rulesOffset.value,
       limit: rulesLimit,
     })
+    if (seq !== rulesSeq) return
     rulesList.value = r.rules
     rulesTotal.value = r.total
     rulesOffset.value = r.offset
   } catch (err) {
+    if (seq !== rulesSeq) return
     rulesError.value = errorMessage(err)
   } finally {
-    rulesLoading.value = false
+    if (seq === rulesSeq) {
+      rulesLoading.value = false
+    }
   }
 }
 
@@ -445,17 +469,20 @@ onMounted(() => {
       </template>
     </SfPageHead>
 
-    <!-- Manifest -->
-    <section class="sf-panel sf-rise sf-d1" data-testid="manifest-card" style="margin-bottom: 16px">
-      <div class="sf-panel__head">
+    <!-- Manifest（折叠条，不挤占主表格） -->
+    <section class="sf-panel sf-rise sf-d1" data-testid="manifest-card" style="margin-bottom: 14px">
+      <button type="button" class="rs-manifest-toggle" @click="manifestOpen = !manifestOpen">
         <span class="sf-label-mono">MANIFEST / 清单</span>
+        <code class="sf-mono rs-manifest-toggle__path">{{ manifestPath }}</code>
         <span class="sf-spacer" />
         <span v-if="exists" data-testid="manifest-exists" class="sf-status">
           <span class="sf-led sf-led--ok" />
           <span>已就绪</span>
         </span>
-      </div>
-      <div class="sf-panel__body rs-manifest">
+        <span v-else class="sf-badge sf-badge--warn">未就绪</span>
+        <IconChevronDown :size="15" :stroke-width="1.8" class="sf-faint rs-caret" :class="{ 'is-open': manifestOpen }" />
+      </button>
+      <div v-if="manifestOpen || !exists" class="sf-panel__body rs-manifest" style="border-top: 1px solid var(--sf-border)">
         <div class="rs-manifest__item" data-testid="manifest-path">
           <span class="rs-manifest__label">生效路径</span>
           <code class="sf-mono">{{ manifestPath }}</code>
@@ -469,6 +496,32 @@ onMounted(() => {
           <code class="sf-mono">{{ outputDir }}</code>
         </div>
         <div v-if="!exists" data-testid="manifest-hint" class="sf-note sf-note--warn" style="margin-top: 6px">{{ hint }}</div>
+      </div>
+    </section>
+
+    <div v-if="optionsWarning !== ''" class="sf-note sf-note--warn" style="margin-bottom: 12px">{{ optionsWarning }}</div>
+
+    <!-- 更新结果（置顶于表格上方，可关闭） -->
+    <section v-if="showUpdateResults" data-testid="update-results" class="sf-panel sf-rise" style="margin-bottom: 14px">
+      <div class="sf-panel__head">
+        <span class="sf-panel__title">更新结果 · {{ updateResults.length }} 项</span>
+        <span class="sf-spacer" />
+        <button class="sf-btn sf-btn--subtle sf-btn--icon sf-btn--sm" type="button" aria-label="关闭更新结果" @click="showUpdateResults = false">
+          <IconX :size="14" />
+        </button>
+      </div>
+      <div class="sf-panel__body rs-results">
+        <div v-for="(r, i) in updateResults" :key="i" class="rs-result">
+          <div class="rs-result__head">
+            <span class="rs-result__name">{{ r.source }}</span>
+            <span class="sf-badge" :class="r.err !== '' ? 'sf-badge--danger' : r.from_cache ? 'sf-badge--info' : 'sf-badge--ok'">
+              {{ r.err !== '' ? '失败' : r.from_cache ? '命中缓存' : '已更新' }}
+            </span>
+          </div>
+          <div class="rs-result__meta">版本 {{ r.version }} · <code class="sf-mono">{{ r.path }}</code></div>
+          <div v-if="r.err !== ''" data-testid="source-update-error" class="rs-result__err">{{ r.err }}</div>
+          <div v-if="r.err !== ''" class="sf-field__hint">该源保留上一版本，产物不受影响</div>
+        </div>
       </div>
     </section>
 
@@ -530,26 +583,6 @@ onMounted(() => {
         </tbody>
       </table>
     </div>
-
-    <!-- Update results -->
-    <section v-if="showUpdateResults" data-testid="update-results" class="sf-panel sf-rise" style="margin-top: 16px">
-      <div class="sf-panel__head">
-        <span class="sf-panel__title">更新结果</span>
-      </div>
-      <div class="sf-panel__body rs-results">
-        <div v-for="(r, i) in updateResults" :key="i" class="rs-result">
-          <div class="rs-result__head">
-            <span class="rs-result__name">{{ r.source }}</span>
-            <span class="sf-badge" :class="r.err !== '' ? 'sf-badge--danger' : r.from_cache ? 'sf-badge--info' : 'sf-badge--ok'">
-              {{ r.err !== '' ? '失败' : r.from_cache ? '命中缓存' : '已更新' }}
-            </span>
-          </div>
-          <div class="rs-result__meta">版本 {{ r.version }} · <code class="sf-mono">{{ r.path }}</code></div>
-          <div v-if="r.err !== ''" data-testid="source-update-error" class="rs-result__err">{{ r.err }}</div>
-          <div v-if="r.err !== ''" class="sf-field__hint">该源保留上一版本，产物不受影响</div>
-        </div>
-      </div>
-    </section>
 
     <!-- 规则挑选器 -->
     <SfDialog :open="rulesDialog" label="PICK RULES" :title="'从规则源复制规则：' + (rulesSource?.label || rulesSource?.name || '')" wide @close="rulesDialog = false">
@@ -707,6 +740,36 @@ onMounted(() => {
   to {
     transform: rotate(360deg);
   }
+}
+
+.rs-manifest-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.rs-manifest-toggle__path {
+  font-size: 11.5px;
+  color: var(--sf-text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 48vw;
+}
+
+.rs-caret {
+  transition: transform var(--sf-t-fast) var(--sf-ease);
+}
+
+.rs-caret.is-open {
+  transform: rotate(180deg);
 }
 
 .rs-manifest {

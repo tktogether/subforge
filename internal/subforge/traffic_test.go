@@ -677,3 +677,148 @@ func TestPreviewTrafficSumStrategy(t *testing.T) {
 		t.Fatalf("preview not deterministic: u=%+v/%+v h=%q/%q ok=%v/%v", u, u2, h, h2, ok, ok2)
 	}
 }
+
+// TestRefreshAirportNoChangeDoesNotBumpArtifactVersion 上游原文未变时，刷新不无谓 bump ArtifactVersion。
+func TestRefreshAirportNoChangeDoesNotBumpArtifactVersion(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(t)
+	fixture := readFixture(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Subscription-Userinfo", "upload=10; download=20; total=100; expire=1700000000")
+		_, _ = w.Write(fixture)
+	}))
+	t.Cleanup(srv.Close)
+	fetcher := fetch.New(fetch.WithConfig(fetch.Config{UserAgent: "subforge-test", Timeout: 5 * time.Second, Parallel: 4, Retries: 0, Backoff: 0, MaxBody: 64 << 20, Redirects: 3}))
+	a, err := m.AddAirport(ctx, "机场A", srv.URL, "", true)
+	if err != nil {
+		t.Fatalf("AddAirport: %v", err)
+	}
+	if err := m.PutSourceCache(ctx, srv.URL, fixture); err != nil {
+		t.Fatalf("PutSourceCache: %v", err)
+	}
+	before, err := m.ArtifactVersion(ctx)
+	if err != nil {
+		t.Fatalf("ArtifactVersion: %v", err)
+	}
+
+	res, err := m.RefreshAirportTrafficByID(ctx, fetcher, a.ID)
+	if err != nil || !res.OK {
+		t.Fatalf("RefreshAirportTrafficByID: res=%+v err=%v", res, err)
+	}
+	after, err := m.ArtifactVersion(ctx)
+	if err != nil {
+		t.Fatalf("ArtifactVersion: %v", err)
+	}
+	if after != before {
+		t.Fatalf("原文未变单刷后 ArtifactVersion = %d，期望不变 %d", after, before)
+	}
+
+	results, err := m.RefreshAirportTraffic(ctx, fetcher)
+	if err != nil || len(results) != 1 || !results[0].OK {
+		t.Fatalf("RefreshAirportTraffic: results=%+v err=%v", results, err)
+	}
+	afterBatch, err := m.ArtifactVersion(ctx)
+	if err != nil {
+		t.Fatalf("ArtifactVersion: %v", err)
+	}
+	if afterBatch != before {
+		t.Fatalf("原文未变批刷后 ArtifactVersion = %d，期望不变 %d", afterBatch, before)
+	}
+}
+
+// TestRefreshAirportFailureBumpsArtifactVersion 刷新失败时 bump ArtifactVersion，保留原有 traffic_err 且不清空流量。
+func TestRefreshAirportFailureBumpsArtifactVersion(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(t)
+	fixture := readFixture(t)
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Subscription-Userinfo", "upload=10; download=20; total=100; expire=1700000000")
+		_, _ = w.Write(fixture)
+	}))
+	t.Cleanup(srv.Close)
+	fetcher := fetch.New(fetch.WithConfig(fetch.Config{UserAgent: "subforge-test", Timeout: 5 * time.Second, Parallel: 4, Retries: 0, Backoff: 0, MaxBody: 64 << 20, Redirects: 3}))
+	a, err := m.AddAirport(ctx, "机场A", srv.URL, "", true)
+	if err != nil {
+		t.Fatalf("AddAirport: %v", err)
+	}
+	if _, err := m.RefreshAirportTrafficByID(ctx, fetcher, a.ID); err != nil {
+		t.Fatalf("baseline refresh: %v", err)
+	}
+	before, err := m.ArtifactVersion(ctx)
+	if err != nil {
+		t.Fatalf("ArtifactVersion: %v", err)
+	}
+
+	fail.Store(true)
+	res, err := m.RefreshAirportTrafficByID(ctx, fetcher, a.ID)
+	if err != nil || res.OK {
+		t.Fatalf("期望单刷失败: res=%+v err=%v", res, err)
+	}
+	after, err := m.ArtifactVersion(ctx)
+	if err != nil {
+		t.Fatalf("ArtifactVersion: %v", err)
+	}
+	if after != before+1 {
+		t.Fatalf("单刷失败后 ArtifactVersion = %d，期望 %d", after, before+1)
+	}
+	got, err := m.GetAirport(ctx, a.ID)
+	if err != nil {
+		t.Fatalf("GetAirport: %v", err)
+	}
+	if got.TrafficErr == "" {
+		t.Fatalf("失败后 traffic_err 应非空")
+	}
+	if got.Upload != 10 || got.Download != 20 || got.Total != 100 || got.Expire != 1700000000 {
+		t.Fatalf("失败后流量不应清空: %+v", got)
+	}
+
+	// 批刷失败同样 bump 一次
+	results, err := m.RefreshAirportTraffic(ctx, fetcher)
+	if err != nil || len(results) != 1 || results[0].OK {
+		t.Fatalf("期望批刷失败: results=%+v err=%v", results, err)
+	}
+	afterBatch, err := m.ArtifactVersion(ctx)
+	if err != nil {
+		t.Fatalf("ArtifactVersion: %v", err)
+	}
+	if afterBatch != after+1 {
+		t.Fatalf("批刷失败后 ArtifactVersion = %d，期望 %d", afterBatch, after+1)
+	}
+}
+
+// TestRefreshAirportNoUserinfoUpdatesSourceCacheAndBumps 无流量头但拉取成功时同样更新 source_cache 并 bump。
+func TestRefreshAirportNoUserinfoUpdatesSourceCacheAndBumps(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(t)
+	fixture := readFixture(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(fixture)
+	}))
+	t.Cleanup(srv.Close)
+	fetcher := fetch.New(fetch.WithConfig(fetch.Config{UserAgent: "subforge-test", Timeout: 5 * time.Second, Parallel: 4, Retries: 0, Backoff: 0, MaxBody: 64 << 20, Redirects: 3}))
+	a, err := m.AddAirport(ctx, "机场无头", srv.URL, "", true)
+	if err != nil {
+		t.Fatalf("AddAirport: %v", err)
+	}
+	before, _ := m.ArtifactVersion(ctx)
+	res, err := m.RefreshAirportTrafficByID(ctx, fetcher, a.ID)
+	if err != nil || !res.OK {
+		t.Fatalf("RefreshAirportTrafficByID: res=%+v err=%v", res, err)
+	}
+	if !res.ContentChanged || !res.CacheUpdated {
+		t.Fatalf("首次无流量头刷新应标记 ContentChanged/CacheUpdated: %+v", res)
+	}
+	cached, _, ok, err := m.GetSourceCache(ctx, srv.URL)
+	if err != nil || !ok || string(cached) != string(fixture) {
+		t.Fatalf("source_cache 未更新: ok=%v err=%v len=%d", ok, err, len(cached))
+	}
+	after, _ := m.ArtifactVersion(ctx)
+	if after != before+1 {
+		t.Fatalf("ArtifactVersion = %d，期望 %d", after, before+1)
+	}
+}

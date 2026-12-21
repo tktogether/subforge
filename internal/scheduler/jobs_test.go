@@ -167,6 +167,11 @@ func TestSourceRefreshJobSkipsAndFailures(t *testing.T) {
 		Retries: 0, MaxBody: 64 << 20, Redirects: 3,
 	}))
 	job := NewSourceRefreshJob(mgr, fetcher, log.New(io.Discard, "", 0))
+	job.running.Store(true)
+	if err := job.Run(ctx); err != nil {
+		t.Fatalf("overlapping maintenance run should skip: %v", err)
+	}
+	job.running.Store(false)
 	if err := job.Run(ctx); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -465,5 +470,93 @@ func TestCronSpecFromConfigPresentValueReturnsValue(t *testing.T) {
 	}
 	if got != "*/5 * * * *" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestMaintenanceJob(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTestManagerT(t)
+
+	// 孤儿 source_cache。
+	if err := mgr.DB().PutSourceCache(ctx, "https://orphan.example/sub", []byte("stale")); err != nil {
+		t.Fatal(err)
+	}
+
+	// fetch cache 过期条目。
+	cacheDir := t.TempDir()
+	c, err := fetch.Open(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetcher := fetch.New(fetch.WithCache(c))
+	// 使用 os.Chtimes 老化文件。
+	if err := os.WriteFile(filepath.Join(cacheDir, "expired.body"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-40 * 24 * time.Hour)
+	_ = os.Chtimes(filepath.Join(cacheDir, "expired.body"), oldTime, oldTime)
+
+	// mrs cache 过期条目。
+	mrsDir := t.TempDir()
+	mrsFile := filepath.Join(mrsDir, "old.mrs")
+	_ = os.WriteFile(mrsFile, []byte("mrs"), 0o644)
+	_ = os.Chtimes(mrsFile, oldTime, oldTime)
+
+	// 临时目录过期条目。
+	tmpDir := t.TempDir()
+	tmpFile := filepath.Join(tmpDir, "subforge-text-123")
+	_ = os.WriteFile(tmpFile, []byte("tmp"), 0o600)
+	_ = os.Chtimes(tmpFile, time.Now().Add(-2*time.Hour), time.Now().Add(-2*time.Hour))
+
+	// .backup-tmp/ 过期条目与新鲜条目。
+	backupTmpDir := t.TempDir()
+	staleBakTmp := filepath.Join(backupTmpDir, "verify-stale.db")
+	freshBakTmp := filepath.Join(backupTmpDir, "verify-fresh.db")
+	_ = os.WriteFile(staleBakTmp, []byte("old"), 0o600)
+	_ = os.WriteFile(freshBakTmp, []byte("new"), 0o600)
+	_ = os.Chtimes(staleBakTmp, time.Now().Add(-2*time.Hour), time.Now().Add(-2*time.Hour))
+
+	job := NewMaintenanceJob(mgr, fetcher, log.New(io.Discard, "", 0)).
+		WithSpec("15 4 * * *").
+		WithMRSCacheDir(mrsDir).
+		WithTempDir(tmpDir).
+		WithBackupTmpDir(backupTmpDir)
+	if job.Name() != "maintenance" || job.Spec() != "15 4 * * *" {
+		t.Fatalf("name/spec = %q/%q", job.Name(), job.Spec())
+	}
+	job.running.Store(true)
+	if err := job.Run(ctx); err != nil {
+		t.Fatalf("overlapping maintenance run should skip: %v", err)
+	}
+	job.running.Store(false)
+	if err := job.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if cnt, err := mgr.CountOrphanSourceCache(ctx); err != nil || cnt != 0 {
+		t.Fatalf("orphan source_cache should be pruned, got %d err=%v", cnt, err)
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, "expired.body")); !os.IsNotExist(err) {
+		t.Fatal("expired fetch cache should be removed")
+	}
+	if _, err := os.Stat(mrsFile); !os.IsNotExist(err) {
+		t.Fatal("expired mrs should be removed")
+	}
+	if _, err := os.Stat(tmpFile); !os.IsNotExist(err) {
+		t.Fatal("expired temp file should be removed")
+	}
+	if _, err := os.Stat(staleBakTmp); !os.IsNotExist(err) {
+		t.Fatal("stale .backup-tmp file should be removed")
+	}
+	if _, err := os.Stat(freshBakTmp); err != nil {
+		t.Fatalf("fresh .backup-tmp file should be kept: %v", err)
+	}
+	// 覆盖空 logger、空 tempDir（默认 os.TempDir）、以及 backupTmpDir/mrsCacheDir 指向文件时的错误处理分支。
+	blocker := filepath.Join(t.TempDir(), "not-dir")
+	_ = os.WriteFile(blocker, []byte("x"), 0o600)
+	_ = NewMaintenanceJob(mgr, fetcher, nil).WithBackupTmpDir(blocker).WithMRSCacheDir(blocker).Run(ctx)
+	// 覆盖 DB 关闭后 PruneSourceCache / CheckpointWAL 错误聚合。
+	_ = mgr.DB().Close()
+	if err := job.Run(ctx); err == nil {
+		t.Fatal("closed db maintenance should return joined error")
 	}
 }

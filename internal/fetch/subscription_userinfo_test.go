@@ -90,3 +90,59 @@ func TestFallbackUAForDegradedClash(t *testing.T) {
 		t.Fatalf("请求 UA 序列不符: %v", uas)
 	}
 }
+
+// TestFallbackUASkippedOn304 上游第 2 次返回 304 且无 Subscription-Userinfo 头时，
+// 不应触发 Fallback UA 无条件补取并覆盖缓存。
+func TestFallbackUASkippedOn304(t *testing.T) {
+	var hits int
+	var uas []string
+	body := "proxies:\n  - name: n1\n    type: ss\n    server: a.example.com\n    port: 1\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		uas = append(uas, r.UserAgent())
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Subscription-Userinfo", "upload=10; download=20; total=100; expire=0")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	cache, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := fastCfg()
+	cfg.UserAgent = "mihomo/1.19.31 SubForge/test"
+	cfg.FallbackUserAgent = fallbackClashUserAgent
+	f := New(WithConfig(cfg), WithCache(cache))
+
+	// 第 1 次：200 落盘缓存
+	res1 := f.FetchFrom(context.Background(), Source{URL: srv.URL})
+	if res1.Err != nil {
+		t.Fatalf("first fetch: %v", res1.Err)
+	}
+	if res1.FromCache {
+		t.Fatal("first fetch should not be from cache")
+	}
+	if hits != 1 {
+		t.Fatalf("first fetch hits = %d, want 1", hits)
+	}
+
+	// 第 2 次：304 无 Subscription-Userinfo 头，应直接返回缓存且不触发 Fallback UA
+	res2 := f.FetchFrom(context.Background(), Source{URL: srv.URL})
+	if res2.Err != nil {
+		t.Fatalf("second fetch: %v", res2.Err)
+	}
+	if !res2.FromCache {
+		t.Fatal("second fetch should be from cache")
+	}
+	if hits != 2 {
+		t.Fatalf("304 不应触发 Fallback UA 请求，total hits = %d, want 2 (uas=%v)", hits, uas)
+	}
+	if res2.SubscriptionUserinfo != "" {
+		t.Fatalf("304 without header should have empty SubscriptionUserinfo, got %q", res2.SubscriptionUserinfo)
+	}
+}

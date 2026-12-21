@@ -36,7 +36,7 @@ function submit(): void {
 </script>
 
 <template>
-  <SfDialog v-model:open="open" label="ACCESS TOKEN" title="访问令牌">
+  <SfDialog :open="open" label="ACCESS TOKEN" title="访问令牌" @close="open = false">
     <p class="token-hint">
       服务端以 <code>-token</code> 启动时，控制台需要携带访问令牌才能读取数据，
       令牌会作为 <code>X-Token</code> 请求头发送。服务端未设置令牌时留空即可。

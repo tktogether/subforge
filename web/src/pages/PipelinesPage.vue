@@ -334,7 +334,7 @@ async function askDelete(p: Pipeline): Promise<void> {
     notify('已删除')
     await load()
   } catch (err) {
-    error.value = errorMessage(err)
+    notify('删除失败：' + errorMessage(err), 'error')
   }
 }
 

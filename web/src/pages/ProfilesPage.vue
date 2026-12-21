@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import SfPageHead from '../components/ui/SfPageHead.vue'
+import SfTabs from '../components/ui/SfTabs.vue'
 import SfField from '../components/ui/SfField.vue'
 import SfSwitch from '../components/ui/SfSwitch.vue'
 import SfDialog from '../components/ui/SfDialog.vue'
@@ -83,16 +84,18 @@ async function loadPipelineOptions(): Promise<void> {
   try {
     const list = await endpoints.pipelines('')
     pipelineOptions.value = list.filter((p) => p.enabled).map((p) => ({ title: p.name, value: p.name }))
-  } catch {
+  } catch (err) {
     pipelineOptions.value = []
+    addOptionsWarning('管线选项加载失败：' + errorMessage(err))
   }
 }
 
 async function loadTargetOptions(): Promise<void> {
   try {
     targetOptions.value = await endpoints.targets()
-  } catch {
+  } catch (err) {
     targetOptions.value = []
+    addOptionsWarning('目标格式选项加载失败：' + errorMessage(err))
   }
 }
 
@@ -109,6 +112,21 @@ async function loadSourceOptions(): Promise<void> {
 // editingId === 0 表示「新建」，否则为被编辑方案的 id。
 const editingId = ref(0)
 const dialog = ref(false)
+const dialogTab = ref('basic')
+const dialogTabs = [
+  { value: 'basic', label: '基础' },
+  { value: 'sources', label: '规则源' },
+  { value: 'final', label: '最终组' },
+  { value: 'nodes', label: '节点来源' },
+  { value: 'layers', label: '层顺序' },
+]
+const saving = ref(false)
+const dialogError = ref('')
+const draftSnapshot = ref('')
+const optionsWarnings = ref<string[]>([])
+function addOptionsWarning(msg: string): void {
+  if (!optionsWarnings.value.includes(msg)) optionsWarnings.value.push(msg)
+}
 const draft = ref({
   name: '',
   description: '',
@@ -140,6 +158,7 @@ const finalGroupModeOptions = [
 ]
 const finalGroupPreviewOpen = ref(false)
 const finalGroupPreviewLoading = ref(false)
+const finalGroupPreviewError = ref('')
 const finalGroupPreview = ref<FinalGroupPreview | null>(null)
 const finalGroupGroupOptions = ref<{ title: string; value: string; source: string }[]>([])
 
@@ -224,8 +243,9 @@ async function loadFinalGroupOptions(): Promise<void> {
         source: source === '' ? 'custom' : source,
       }
     })
-  } catch {
+  } catch (err) {
     finalGroupGroupOptions.value = []
+    addOptionsWarning('分组选项加载失败：' + errorMessage(err))
   }
 }
 
@@ -236,13 +256,13 @@ async function openFinalGroupPreview(): Promise<void> {
   }
   finalGroupPreviewOpen.value = true
   finalGroupPreviewLoading.value = true
+  finalGroupPreviewError.value = ''
   finalGroupPreview.value = null
   void loadFinalGroupOptions()
   try {
     finalGroupPreview.value = await endpoints.previewProfileFinalGroup(editingId.value, draftFinalGroup())
   } catch (err) {
-    finalGroupPreviewOpen.value = false
-    notify(errorMessage(err), 'error')
+    finalGroupPreviewError.value = errorMessage(err)
   } finally {
     finalGroupPreviewLoading.value = false
   }
@@ -361,9 +381,10 @@ async function loadRuleSourceOptions(): Promise<void> {
         origin: s.origin,
         ruleCount: s.rule_count ?? 0,
       }))
-  } catch {
-    // 规则源清单加载失败不阻断方案编辑：保留空选项，用户仍可保存其它字段
+  } catch (err) {
+    // 规则源清单加载失败不阻断方案编辑：保留空选项并提示用户
     ruleSourceOptions.value = []
+    addOptionsWarning('规则源清单加载失败：' + errorMessage(err))
   }
 }
 
@@ -451,9 +472,10 @@ async function checkSourceConflicts(): Promise<void> {
     const r = await endpoints.checkRuleSourceConflicts(draft.value.rule_sources)
     sourceConflictTotal.value = r.total
     sourceConflictSamples.value = r.samples
-  } catch {
+  } catch (err) {
     sourceConflictTotal.value = 0
     sourceConflictSamples.value = []
+    addOptionsWarning('跨源冲突检查失败：' + errorMessage(err))
   }
 }
 
@@ -494,8 +516,19 @@ function toggleId(list: number[], id: number): number[] {
   return list.includes(id) ? list.filter((x) => x !== id) : [...list, id]
 }
 
+const isDirty = computed(
+  () => JSON.stringify({ d: draft.value, r: ruleLayers.value, g: groupLayers.value }) !== draftSnapshot.value,
+)
+
+function captureSnapshot(): void {
+  draftSnapshot.value = JSON.stringify({ d: draft.value, r: ruleLayers.value, g: groupLayers.value })
+}
+
 function openCreate(): void {
   editingId.value = 0
+  dialogTab.value = 'basic'
+  dialogError.value = ''
+  optionsWarnings.value = []
   draft.value = {
     name: '',
     description: '',
@@ -518,6 +551,7 @@ function openCreate(): void {
   }
   ruleLayers.value = defaultLayers(RULE_LAYER_KEYS)
   groupLayers.value = defaultLayers(GROUP_LAYER_KEYS)
+  captureSnapshot()
   // 打开弹窗时重新拉一次规则源与节点来源清单：清单可能已被其它页面改动。
   void loadRuleSourceOptions()
   void loadSourceOptions()
@@ -529,6 +563,9 @@ function openCreate(): void {
 
 function openEdit(row: Profile): void {
   editingId.value = row.id
+  dialogTab.value = 'basic'
+  dialogError.value = ''
+  optionsWarnings.value = []
   draft.value = {
     name: row.name,
     description: row.description,
@@ -553,6 +590,7 @@ function openEdit(row: Profile): void {
   }
   ruleLayers.value = ruleRowsFrom(row.rule_layers)
   groupLayers.value = layersToRows(row.group_layers, GROUP_LAYER_KEYS)
+  captureSnapshot()
   // 打开弹窗时重新拉一次规则源与节点来源清单：清单可能已被其它页面改动。
   void loadRuleSourceOptions()
   void loadSourceOptions()
@@ -563,12 +601,16 @@ function openEdit(row: Profile): void {
 }
 
 async function save(): Promise<void> {
+  if (saving.value) return
   const rule_layers = layerKeys(ruleLayers.value)
   const group_layers = layerKeys(groupLayers.value)
   if (rule_layers.length === 0 || group_layers.length === 0) {
-    notify('至少启用一层', 'error')
+    dialogError.value = '规则层与分组层至少各启用一层'
+    dialogTab.value = 'layers'
     return
   }
+  saving.value = true
+  dialogError.value = ''
   const body = {
     name: draft.value.name,
     description: draft.value.description,
@@ -593,12 +635,15 @@ async function save(): Promise<void> {
     } else {
       await endpoints.updateProfile(editingId.value, body)
     }
+    captureSnapshot()
     notify('已保存')
     dialog.value = false
     await load()
   } catch (err) {
     // 后端的冲突文案（例如「方案名称 “X” 已存在」）原样透出。
-    notify(errorMessage(err), 'error')
+    dialogError.value = errorMessage(err)
+  } finally {
+    saving.value = false
   }
 }
 
@@ -717,8 +762,13 @@ void loadPipelineOptions()
       </div>
     </template>
 
-    <!-- 编辑方案 -->
-    <SfDialog :open="dialog" :label="editingId === 0 ? 'CREATE PROFILE' : 'EDIT PROFILE'" :title="editingId === 0 ? '新建方案' : '编辑方案'" wide @close="dialog = false">
+    <!-- 编辑方案（分区标签页 + 未保存保护） -->
+    <SfDialog :open="dialog" :label="editingId === 0 ? 'CREATE PROFILE' : 'EDIT PROFILE'" :title="editingId === 0 ? '新建方案' : '编辑方案'" wide :dirty="isDirty" @close="!saving && (dialog = false)">
+      <div v-if="dialogError !== ''" class="sf-note sf-note--danger" data-testid="profile-dialog-error" style="margin-bottom: 10px">{{ dialogError }}</div>
+      <div v-if="optionsWarnings.length > 0" class="sf-note sf-note--warn" style="margin-bottom: 10px">{{ optionsWarnings.join('；') }}</div>
+      <SfTabs v-model="dialogTab" :tabs="dialogTabs" style="margin-bottom: 14px" />
+
+      <div v-show="dialogTab === 'basic'" class="pf-tab-pane">
       <div class="pf-row">
         <SfField label="名称">
           <input v-model="draft.name" class="sf-input" data-testid="profile-name" spellcheck="false" />
@@ -764,9 +814,10 @@ void loadPipelineOptions()
           <input v-model="draft.exclude" class="sf-input sf-input--mono" data-testid="profile-exclude" spellcheck="false" />
         </SfField>
       </div>
+      </div>
 
       <!-- 规则源 -->
-      <div class="pf-section">
+      <div v-show="dialogTab === 'sources'" class="pf-section pf-tab-pane" style="border-top: none; padding-top: 0">
         <div class="pf-section__head">
           <span class="sf-label-mono">RULE SOURCES / 规则源（顺序即优先级）</span>
           <SfInfoTip text="同一匹配条件出现在多个规则源时，按列表顺序由先出现的源生效。机场规则源显示为「机场规则 · 名称」。" />
@@ -809,7 +860,7 @@ void loadPipelineOptions()
       </div>
 
       <!-- 统一最终选择组 -->
-      <div class="pf-section">
+      <div v-show="dialogTab === 'final'" class="pf-section pf-tab-pane" style="border-top: none; padding-top: 0">
         <div class="pf-section__head">
           <span class="sf-label-mono">FINAL GROUP / 统一最终选择组</span>
           <SfInfoTip text="开启后，机场、模板与规则源各自的最终节点选择组会归并为一个组；服务分组（Netflix、ChatGPT 等）保留。关闭时行为不变。" />
@@ -840,7 +891,7 @@ void loadPipelineOptions()
       </div>
 
       <!-- 节点来源 -->
-      <div class="pf-section">
+      <div v-show="dialogTab === 'nodes'" class="pf-section pf-tab-pane" style="border-top: none; padding-top: 0">
         <div class="pf-section__head">
           <span class="sf-label-mono">NODE SOURCES / 节点来源</span>
           <SfInfoTip text="关闭时使用全部启用的来源；开启后只使用下方选择的来源，均不选择表示不使用该类来源。" />
@@ -869,6 +920,7 @@ void loadPipelineOptions()
       </div>
 
       <!-- 层编辑器 -->
+      <div v-show="dialogTab === 'layers'" class="pf-tab-pane">
       <div v-for="editor in layerEditors" :key="editor.testid" class="pf-section" :data-testid="editor.testid">
         <div class="pf-section__head">
           <span class="sf-label-mono">{{ editor.caption }}</span>
@@ -903,10 +955,11 @@ void loadPipelineOptions()
         </div>
         <div v-if="editor.note !== ''" class="sf-field__hint">{{ editor.note }}</div>
       </div>
+      </div>
 
-      <template #foot>
-        <button class="sf-btn sf-btn--subtle" type="button" data-testid="profile-cancel" @click="dialog = false">取消</button>
-        <button class="sf-btn sf-btn--primary" type="button" data-testid="profile-save" @click="save">保存</button>
+      <template #foot="{ requestClose }">
+        <button class="sf-btn sf-btn--subtle" type="button" data-testid="profile-cancel" :disabled="saving" @click="requestClose()">取消</button>
+        <button class="sf-btn sf-btn--primary" type="button" data-testid="profile-save" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
       </template>
     </SfDialog>
 
@@ -966,6 +1019,10 @@ void loadPipelineOptions()
     <SfDialog :open="finalGroupPreviewOpen" label="FINAL GROUP PREVIEW" title="统一最终选择组预览" wide @close="finalGroupPreviewOpen = false">
       <div v-if="finalGroupPreviewLoading" class="sf-faint" data-testid="profile-final-group-preview-loading" style="padding: 12px 0">
         正在读取分组与规则源…
+      </div>
+      <div v-else-if="finalGroupPreviewError !== ''" class="sf-note sf-note--danger" data-testid="profile-final-group-preview-error">
+        <span class="sf-note__body">{{ finalGroupPreviewError }}</span>
+        <button class="sf-btn sf-btn--ghost sf-btn--sm" type="button" @click="openFinalGroupPreview">重试</button>
       </div>
       <template v-else-if="finalGroupPreview">
         <div class="pf-preview-lead">
@@ -1083,6 +1140,12 @@ void loadPipelineOptions()
   white-space: nowrap;
   vertical-align: middle;
   font-size: 12px;
+}
+
+.pf-tab-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .pf-row {

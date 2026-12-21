@@ -96,7 +96,7 @@ func (s *Server) importRulesAfterRefresh(ctx context.Context, m *subforge.Manage
 		ir, warnings, err := s.importRulesToLibrary(ctx, m, a, subforge.ImportOptions{
 			CreateGroups: true,
 			EnableRules:  true,
-		})
+		}, res.Content)
 		if err != nil {
 			item["err"] = err.Error()
 			out = append(out, item)
@@ -155,6 +155,7 @@ func (s *Server) handleAPITrafficRefresh(w http.ResponseWriter, r *http.Request)
 	if withRules {
 		resp["imports"] = s.importRulesAfterRefresh(r.Context(), m, results)
 	}
+	s.wakeArtifactRebuild()
 	s.writeJSON(w, http.StatusOK, resp)
 }
 
@@ -189,6 +190,7 @@ func (s *Server) handleAPIAirportRefreshOne(w http.ResponseWriter, r *http.Reque
 			resp["import"] = imports[0]
 		}
 	}
+	s.wakeArtifactRebuild()
 	s.writeJSON(w, http.StatusOK, resp)
 }
 

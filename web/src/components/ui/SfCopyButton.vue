@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { IconCopy, IconCheck } from '@tabler/icons-vue'
 import { copyText } from '../../utils/clipboard'
+import { notify } from '../../composables/useNotify'
 
 const props = withDefaults(
   defineProps<{
@@ -20,8 +21,14 @@ async function copy(): Promise<void> {
     copied.value = true
     window.clearTimeout(timer)
     timer = window.setTimeout(() => (copied.value = false), 1400)
+  } else {
+    notify('复制失败，请手动复制', 'error')
   }
 }
+
+onBeforeUnmount(() => {
+  window.clearTimeout(timer)
+})
 </script>
 
 <template>
