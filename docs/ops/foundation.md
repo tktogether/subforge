@@ -1,10 +1,10 @@
 # SubForge 地基完整性清单（Foundation Checklist）
 
 - **项目**：SubForge（Go + chi + SQLite + Vue 3 + Vite）
-- **基线 HEAD**：`44e6bd6`
+- **基线 HEAD**：`528df01`
 - **建立日期**：2026-12-21
-- **更新日期**：2026-12-21（G0 + G1 + G2 + G3 全部验收闭环）
-- **适用阶段**：交互与产物缓存生命周期修复（`docs/plans/2026-12-21-cache-and-ux-remediation.md`）
+- **更新日期**：2026-12-23（历次地基验收闭环 + 规则源编辑入口）
+- **适用阶段**：交互与产物缓存生命周期修复（`docs/plans/2026-12-21-cache-and-ux-remediation.md`）；规则源编辑（`docs/plans/2026-12-23-rule-source-edit.md`）
 
 | 项目 | 目标平台事实 | 当前能力 | 缺口 | 验证方法（命令/操作） | 通过判据 | 证据 | 状态 | 对应 Task |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -16,6 +16,7 @@
 | 平台基础：容器日志与磁盘空间治理 | Docker 容器 + SQLite WAL + 磁盘缓存 | `docker-compose.yml` 配 `json-file` `10m×3` 轮转；中间件跳过高频成功噪声日志；重建失败沿节流；`fetch.Cache.Prune`（含 `.*.tmp-*`）/ `mrs.PruneCache` / `.backup-tmp/` 周期清理；SQLite `journal_size_limit=64MB` + `wal_checkpoint(TRUNCATE)` | 无（宿主机需重建容器生效） | `go test ./internal/fsutil ./internal/fetch ./internal/mrs ./internal/scheduler ./internal/api` | 容器日志限额轮转、失败日志节流、缓存有上限并自动清理、WAL 受控收缩 | 全部单测 PASS，退出码 0；G0 独立复查 PASS | ✅ | Task 4 |
 | 数据操作/原子写与秘密保护 | SQLite + 本地缓存/模板/规则源 | 统一 `fsutil.WriteFileAtomic`（回滚 perm=`0`）；`SetSettings`/`PatchAirport` 单事务；DSN `_pragma`（含 Windows `file:///C:/...` 修复）；`user_version=1` + 非 WAL 迁移前备份；在线 `VACUUM INTO` + `POST /api/backup/verify`（413 + `immutable=1`）+ 离线 `subforge restore`（流式/symlink/降级拒绝/自动回滚）；`status` 与 `warnings` 脱敏 | POSIX `0600`/`0700` 权限断言需在 Linux/Docker 环境实跑补充（Windows 环境 Skip）；静态加密与周期自动备份属架构取舍 | `go test ./... && go vet ./...` | 原子写、设置/机场单事务、`user_version` + 迁移前备份、备份校验与脱敏 | `go test ./... && go vet ./...` 退出码 0；G0 & G1+G2 双门禁 PASS | ✅ | Task 2, 4 |
 | 安全/恢复：失败态与草稿保护 | 浏览器 SPA + 表单/弹窗 | 错误与空态互斥、反馈置顶就近显示、弹窗遮罩/×/Esc/取消统一 `:dirty` 确认、`resetDefaults` 布尔默认值修复+确认、`strategyLoaded` 防误覆盖、无静默 API `catch {}` | 无 | `pnpm --dir web typecheck; pnpm --dir web test; pnpm --dir web build` + 静态检索 | 错误与空态互斥、反馈就近显示、脏表单关闭拦截、危险操作需确认 | `EXIT_CODES typecheck=0 test=0 build=0`；0 处 `<template data-testid>`；G1+G2 独立复查 PASS | ✅ | Task 5, 8, 9, 10a/10b/10c |
+| 入口可达：规则源编辑 | 服务端 HTTP API + 浏览器控制台规则源页 | 新增 `POST /api/rule-sources/edit`，全量编辑名称、地址、输入格式与出网节点；`GET /api/rule-sources` 返回来源 `input_format`；规则源页行操作提供「编辑」弹窗（机场来源禁用、保存中禁止关闭与并发操作、失败保留弹窗与草稿）；编辑/改名采用 YAML 节点级最小修改，保留注释、未知键与其他来源，写前生成 `<清单>.bak` 且新文件权限 `0600`；改名迁移版本文件、当前版本指针与方案绑定，失败回滚；规则源写操作使用进程内互斥锁（单实例假设），忙碌返回 503；删除清理当前版本指针键并保留版本文件；拒绝 `airport-` 保留前缀与仅大小写改名 | 无（本次编辑入口）；平台既有残余：多阶段改名崩溃恢复、规则源文件统一备份/恢复 API、清单/指针 schema 版本声明未实现（验收报告第四节） | `go test ./internal/manifest/ ./internal/subforge/ ./internal/api/ -count=1`；`pnpm --dir web typecheck; pnpm --dir web test; pnpm --dir web build`；`node scripts/check-docs.mjs`；Linux WSL `go test -race` 与 0600 权限断言；隔离实例 API E2E（200/400/404/409、改名迁移、指针清理）；浏览器 UI E2E（编辑成功、机场来源禁用、409 失败保留草稿） | 列表返回 `input_format`；编辑后清单、版本文件、指针与方案绑定一致；非法输入在写盘前拒绝；机场来源不可编辑；失败保留原状态与草稿；`.bak` 等于编辑前完整清单 | 代码 `internal/manifest/save.go`、`internal/subforge/rulesources_write.go`、`internal/api/rule_sources.go`、`web/src/pages/RuleSourcesPage.vue`；测试 `internal/manifest/save_edit_test.go`、`internal/subforge/rulesource_edit_test.go`、`internal/api/rule_sources_edit_test.go`、`web/src/pages/RuleSourcesPage.spec.ts`；验收报告 `docs/reports/2026-12-23-rule-source-edit-acceptance.md`；证据日志 `.superpowers/sdd/2026-12-23-rule-source-edit/`（wsl-race-3.log、e2e-api.log、e2e-ui-server.log、e2e-ui-failure-server.log、e2e-ui-failure-observations.txt、go-test-full-final.log、web-test-final.log、web-build-final.log） | ✅ | Task 1, 2 |
 
 ## Backlog 边界
 

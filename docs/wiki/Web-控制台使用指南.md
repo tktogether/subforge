@@ -141,7 +141,11 @@ stateDiagram-v2
 
 ### 3.8 规则源
 
-规则源页面负责规则数据的生产：先「生成默认清单」，再「全部更新」，随后即可在规则页引用。每个规则源保留最近 5 个版本，可回滚到上一版本；输出格式决定文件扩展名；单个规则源失败时保留上一版本并逐行显示原因；「生成 MRS」按钮用于产出 MRS 格式文件。
+规则源页面负责规则数据的生产：首次新增规则源时会自动创建规则源清单（已有清单时直接追加），随后点击「更新」或「全部更新」生成版本，再在方案中绑定或到规则页引用。每个规则源保留最近 5 个版本，可回滚到上一版本；输出格式决定文件扩展名；单个规则源失败时保留上一版本并逐行显示原因；「生成 MRS」按钮用于产出 MRS 格式文件。
+
+每行操作的「编辑」入口可以修改规则源的名称、订阅地址、输入格式与出网节点。名称变更会同步迁移版本文件与方案绑定；订阅地址或输入格式修改后需点击「更新」才会生成新版本并生效；出网节点可选择跟随默认出网节点、强制直连或指定自建节点。机场规则源由机场页维护，名称、地址与格式跟随机场，列表中的「编辑」按钮禁用。来源列在输入格式非空且非自动识别时显示「输入格式：xxx」提示。
+
+规则源写操作按单实例部署设计，同一数据目录不要由多个服务进程同时写入。编辑或改名写回清单前会把原内容保存为 `<清单路径>.bak`；清单写入失败时保留或恢复原清单，必要时可将 `.bak` 复制回清单路径手工恢复。
 
 ### 3.9 分组
 
@@ -216,7 +220,7 @@ flowchart TD
 | 机场 | `/api/airports` 增删改查、`POST /api/airports/refresh`、`POST /api/airports/{id}/refresh`、`POST /api/airports/{id}/import-rules`、`POST /api/airports/check`、`GET /api/airports/check/last` |
 | 自建节点 | `/api/self-nodes` 增删改查 |
 | 规则 | `/api/rules` 增删改查、`POST /api/rules/bulk`、`GET /api/rule-providers`、`PUT /api/rule-providers/{id}/enabled`、`GET /api/suggestions` |
-| 规则源 | `GET /api/rule-sources`、`POST /api/rule-sources/init`、`update`、`rollback`、`mrs`、`remove`、`update-one` |
+| 规则源 | `GET /api/rule-sources`、`POST /api/rule-sources`、`init`、`update`、`update-one`、`rollback`、`mrs`、`remove`、`edit`、`rename`、`outbound`、`rules`、`conflicts`、`import-rules` |
 | 分组 | `/api/groups` 增删改查 |
 | 订阅 | `/api/tokens` 增删改查、`GET`、`PUT /api/traffic/strategy`、`GET /api/traffic/preview` |
 | 任务 | `GET /api/tasks` |
@@ -280,6 +284,7 @@ flowchart TD
 - 任务页面只读：没有手动触发按钮，任务的注册与执行时间来自服务端配置。
 - 直接运行的二进制未提供数据目录时，机场、自建节点、规则、分组、订阅、脚本、设置等页面对应的接口返回 503，页面会提示「订阅管理未启用」，转换与日志等页面仍可使用；官方容器镜像（v0.1.4 起）已预设数据目录，默认不存在这个问题。
 - 日志页面的两个通道都位于进程内存，重启后清空；只看得到保留窗口内的日志，不写文件。程序日志级别由服务端按关键词启发式推断，不等同于结构化日志级别。进入内存缓冲区的 URL、`token=` 等凭据与 `/api/tokens/{token}` 路径会脱敏；控制台 stderr 仍保留原始内容供本机排障。
+- 规则源写操作使用进程内互斥锁，按单实例部署设计；多实例同时写同一数据目录不在支持范围，锁等待超时时接口返回 503 并提示稍后重试。
 
 ## 9. 相关页面
 

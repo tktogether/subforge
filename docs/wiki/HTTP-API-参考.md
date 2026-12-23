@@ -122,14 +122,20 @@ curl -H "X-Token: <YOUR_TOKEN>" "http://127.0.0.1:25500/api/stats"
 | POST | `/api/suggestions/apply` | 应用建议 | 需要 |
 | POST | `/api/suggestions/{index}/confirm` | 确认单条建议 | 需要 |
 | POST | `/api/suggestions/{index}/reject` | 拒绝单条建议 | 需要 |
-| GET | `/api/rule-sources` | 规则源清单与状态 | 需要 |
+| GET | `/api/rule-sources` | 规则源清单与状态（含 `input_format`） | 需要 |
+| GET | `/api/rule-sources/rules` | 读取规则源当前版本的规则 | 需要 |
+| GET | `/api/rule-sources/conflicts` | 比较多个规则源之间的重复规则 | 需要 |
+| POST | `/api/rule-sources/import-rules` | 将所选规则导入自定义层 | 需要 |
 | POST | `/api/rule-sources` | 新增规则源 | 需要 |
-| POST | `/api/rule-sources/init` | 生成默认清单 | 需要 |
+| POST | `/api/rule-sources/init` | 确保清单存在（首次生成默认模板） | 需要 |
 | POST | `/api/rule-sources/update` | 更新全部规则源 | 需要 |
 | POST | `/api/rule-sources/update-one` | 更新单个规则源 | 需要 |
 | POST | `/api/rule-sources/rollback` | 回滚到上一版本 | 需要 |
 | POST | `/api/rule-sources/mrs` | 生成 MRS 文件 | 需要 |
 | POST | `/api/rule-sources/remove` | 删除规则源 | 需要 |
+| POST | `/api/rule-sources/outbound` | 设置单个规则源的出网节点 | 需要 |
+| POST | `/api/rule-sources/edit` | 编辑规则源名称、地址、输入格式与出网节点 | 需要 |
+| POST | `/api/rule-sources/rename` | 重命名规则源并迁移版本与方案绑定 | 需要 |
 | GET | `/api/configs` | 模板 `[common]` 段的 `config=` 取值 | 不需要 |
 | GET、PUT | `/api/settings` | 运行设置读写 | 需要 |
 | GET、PUT | `/api/template` | 模板文件读写 | 需要 |
@@ -363,16 +369,31 @@ curl -X POST "http://127.0.0.1:25500/api/convert" \
 
 | 方法 | 路径 | 请求 | 响应 |
 | --- | --- | --- | --- |
-| GET | `/api/rule-sources` | — | 清单路径、规则源数组、状态与提示 |
+| GET | `/api/rule-sources` | — | `manifest_path`、`default_manifest_path`、`output_dir`、`exists`、`sources`、`manifest_template`；来源状态含 `input_format`、`outbound_node`、`origin` |
 | POST | `/api/rule-sources/init` | 可选 `?force=1` | `{"path":"...","created":bool}` |
-| POST | `/api/rule-sources` | `name`、`url`、`input_format` | `{"path":"...","created":bool}` |
+| POST | `/api/rule-sources` | `name`、`url`、`input_format`、`outbound_node` | `{"path":"...","created":bool}` |
+| POST | `/api/rule-sources/edit` | `{"name","new_name","url","input_format","outbound_node"}` | `{"ok":true,"manifest_path":"...","name":"..."}` |
+| POST | `/api/rule-sources/rename` | `{"name","new_name"}` | `{"ok":true,"manifest_path":"...","name":"..."}` |
+| POST | `/api/rule-sources/outbound` | `{"name","outbound_node"}` | `{"path":"...","outbound_node":"..."}` |
 | POST | `/api/rule-sources/update` | — | `{"results":[{"source","version","path","from_cache","err"}]}`；有源失败时整体返回 500，响应体为 `{"error":"所有 N 个 source 更新失败","results":[...]}` |
 | POST | `/api/rule-sources/update-one` | `{"name":"..."}` | 同 `update` 的结果数组；失败时同样在 500 里带 `results` |
 | POST | `/api/rule-sources/rollback` | `{"name":"..."}` | `{"path":"..."}` |
 | POST | `/api/rule-sources/mrs` | `name`、`behavior`、`format` | `{"path":"...","bytes":N}` |
 | POST | `/api/rule-sources/remove` | `{"name":"..."}` | `{"ok":true,"path":"..."}` |
 
-`/api/rule-sources` 在清单文件不存在时返回 `exists:false` 并附带操作提示（`internal/api/rule_sources.go:17-59`）。`init` 使用 `?force=1` 覆盖已有清单前会先备份为 `<路径>.bak`（`internal/api/rule_sources.go:64-80`）。`mrs` 的 `behavior` 默认 `domain`，`format` 默认 `mrs`；规则源不存在返回 404，没有可用版本返回 400（`internal/api/rule_sources.go:148-211`）。
+`/api/rule-sources` 在清单文件不存在时返回 `exists:false` 并附带操作提示；每个来源的 `input_format` 是清单中的输入格式原值（空表示自动识别，可能为 `auto`、`ini`、`clash` 或历史值 `yaml`），`origin` 区分机场来源（`airport`）与远程来源（`remote`）（`internal/api/rule_sources.go` 的 `handleAPIRuleSources`、`internal/subforge/rulesources.go` 的 `ListRuleSources`）。`init` 使用 `?force=1` 覆盖已有清单前会先备份为 `<路径>.bak`（`internal/api/rule_sources.go` 的 `handleAPIRuleSourcesInit`）。`mrs` 的 `behavior` 默认 `domain`，`format` 默认推导；规则源不存在返回 404，没有可用版本返回 400（`internal/api/rule_sources.go` 的 `handleAPIRuleSourcesMRS`）。
+
+`POST /api/rule-sources/edit` 是全量编辑接口（`internal/api/rule_sources.go` 的 `handleAPIRuleSourceEdit`、`internal/subforge/rulesources_write.go` 的 `EditRuleSource`）：
+
+- 请求字段全部按 `TrimSpace` 处理，并统一归一化为全量语义：`name` 是当前名称（必填），`url` 必填且不能为空；`new_name` 为空表示沿用当前名称；`input_format` 为空表示清空并自动识别，修改为新值时允许空、`auto`、`ini`、`clash`、`yaml`（历史值），其余新值返回 400；`outbound_node` 为空表示清空并跟随默认出网，修改为新值时允许空、`direct` 或存在的自建节点 ID。未改动的旧值豁免校验：请求值与当前来源值（`TrimSpace` 后）相等时，`input_format`（含 `surge` 等未知历史值、大小写/首尾空白形态）与 `outbound_node`（含指向已删除自建节点的 ID）按清单原值保留并返回 200；纯空白历史 `input_format`/`outbound_node` 在清空请求下保留原空白值（边界行为）。
+- 只修改目标来源的 `name`、`url`、`input_format`、`outbound_node`，保留 `type`、`update_interval`、未知键（例如来源级 `format:`）、注释、其他来源、`output` 与原有的相对路径；未改名时只原子写回清单，不改动版本文件、当前版本指针或方案绑定。
+- 改名时与 `POST /api/rule-sources/rename` 共用同一条变更流程：校验通过后迁移该来源的版本文件、`.current-versions.json` 当前版本指针、方案 `rule_sources` 绑定与 `rule:<旧名>` 最终组覆盖键；文件或数据库写入失败时按既有顺序回滚。
+- 机场规则源不可编辑（返回 400）；新名称不能使用保留前缀 `airport-`（大小写不敏感），也不能仅与原名称大小写不同（返回 400）；名称重复返回 409；来源不存在返回 404；参数或校验失败返回 400；服务端内部失败返回 500；非 POST 返回 405。
+- 规则源写操作使用进程内互斥锁串行化（`Manager.ruleSourcesMu`），产品按单实例部署运行，多实例同时写同一数据目录不在支持范围；锁在有限等待内未释放时返回 503 `规则源正在更新或修改中，请稍后重试`。
+- 清单写回采用 YAML 节点级最小修改，成功写入时以原子替换方式更新 `<清单路径>`，写前把旧内容完整保存为 `<清单路径>.bak`；新清单与 `.bak` 文件权限为 `0600`。写入失败时恢复原清单；若需手工处理，可用 `.bak` 恢复编辑前内容。
+- 成功响应为 `{"ok":true,"manifest_path":"...","name":"<生效名称>"}`，并触发订阅产物重建唤醒。
+
+既有 `POST /api/rule-sources/rename` 与 `POST /api/rule-sources/outbound` 保留，行为不变：`rename` 共享名称校验、保留前缀与仅大小写变更拒绝规则，参数错误返回 400、内部失败返回 500、忙碌返回 503；`outbound` 拒绝机场规则源与非法出网节点（400），来源不存在返回 404，忙碌返回 503。`POST /api/rule-sources/remove` 成功删除后会清理 `.current-versions.json` 中该来源的键，但保留版本文件作为历史审计文件。
 
 ### 6.4 建议队列与只读端点
 
@@ -484,7 +505,7 @@ flowchart TD
 | 409 | 名称冲突 | `{"error":"流水线名称已存在"}` |
 | 501 | 目标格式不支持、建议队列未启用 | `{"error":"..."}` |
 | 502 | 上游拉取或渲染失败 | `{"error":"..."}` |
-| 503 | 订阅管理或调度器未启用 | `{"error":"订阅管理未启用"}` |
+| 503 | 订阅管理或调度器未启用；规则源写锁等待超时 | `{"error":"订阅管理未启用"}` 或 `{"error":"规则源正在更新或修改中，请稍后重试"}` |
 
 ## 10. 尚未实现与未接入的能力
 
