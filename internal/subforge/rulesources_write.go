@@ -2,6 +2,7 @@ package subforge
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/tktogether/subforge/internal/fsutil"
@@ -17,11 +19,71 @@ import (
 	"github.com/tktogether/subforge/internal/store"
 )
 
+// ErrRuleSourcesBusy 表示规则源写锁在有限等待内未释放（例如正在执行慢速上游更新）。
+var ErrRuleSourcesBusy = errors.New("规则源正在更新或修改中，请稍后重试")
+
+// RuleSourceNotFoundError 表示规则源清单中不存在指定名称的来源。
+type RuleSourceNotFoundError struct {
+	Name string
+}
+
+func (e *RuleSourceNotFoundError) Error() string {
+	return fmt.Sprintf("规则源 %q 不存在", e.Name)
+}
+
+const (
+	ruleSourcesLockWaitTimeout  = 500 * time.Millisecond
+	ruleSourcesLockPollInterval = 10 * time.Millisecond
+)
+
+// lockRuleSources 尝试在有限时间内获取规则源写锁，响应 ctx 取消。
+// 成功时调用方负责 defer Unlock；超时或 ctx 结束返回 ErrRuleSourcesBusy。
+func (m *Manager) lockRuleSources(ctx context.Context) error {
+	if m.ruleSourcesMu.TryLock() {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := time.NewTimer(ruleSourcesLockWaitTimeout)
+	defer timeout.Stop()
+	ticker := time.NewTicker(ruleSourcesLockPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return errors.Join(ErrRuleSourcesBusy, ctx.Err())
+		case <-timeout.C:
+			return ErrRuleSourcesBusy
+		case <-ticker.C:
+			if m.ruleSourcesMu.TryLock() {
+				return nil
+			}
+		}
+	}
+}
+
+// NormalizeRuleSourceInputFormat 归一化并校验规则源输入格式。
+// 允许空、auto、ini、clash、yaml（历史值）；空表示自动识别。
+func NormalizeRuleSourceInputFormat(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "auto", "ini", "clash", "yaml":
+		return v, nil
+	default:
+		return "", fmt.Errorf("输入格式必须是空、auto、ini、clash 或 yaml")
+	}
+}
+
 // AddRuleSource 追加一个规则源并写回 manifest，返回 (清单路径, 是否新建, 错误)。
 // name 为空时从 URL 推导；重名返回错误（消息含「已存在」）。
 //
 // 清单不存在时自动创建一份只含本次来源的最小清单，不再要求用户先点“生成默认清单”。
 func (m *Manager) AddRuleSource(ctx context.Context, src manifest.Source) (string, bool, error) {
+	if err := m.lockRuleSources(ctx); err != nil {
+		return "", false, err
+	}
+	defer m.ruleSourcesMu.Unlock()
 	path, err := m.ResolveRuleManifestPath(ctx)
 	if err != nil {
 		return "", false, err
@@ -29,6 +91,11 @@ func (m *Manager) AddRuleSource(ctx context.Context, src manifest.Source) (strin
 	if strings.TrimSpace(src.URL) == "" {
 		return "", false, fmt.Errorf("url 不能为空")
 	}
+	inputFormat, err := NormalizeRuleSourceInputFormat(src.InputFormat)
+	if err != nil {
+		return "", false, err
+	}
+	src.InputFormat = inputFormat
 	mf := &manifest.Manifest{
 		Output: manifest.Output{Format: "clash-meta", Path: "./rules"},
 	}
@@ -49,8 +116,11 @@ func (m *Manager) AddRuleSource(ctx context.Context, src manifest.Source) (strin
 	if name == "" {
 		name = manifest.DeriveSourceName(src.URL)
 	}
+	if err := validateRuleSourceName(name, "规则源名称"); err != nil {
+		return "", false, err
+	}
 	for _, s := range mf.Sources {
-		if s.SourceName() == name {
+		if strings.EqualFold(s.SourceName(), name) {
 			return "", false, fmt.Errorf("规则源 %q 已存在", name)
 		}
 	}
@@ -68,6 +138,10 @@ func (m *Manager) AddRuleSource(ctx context.Context, src manifest.Source) (strin
 // SetRuleSourceOutbound 设置某个远程规则源拉取时的出网选择。
 // 机场规则源的出网跟随机场自身设置，不允许在清单里单独覆盖。
 func (m *Manager) SetRuleSourceOutbound(ctx context.Context, name, outbound string) (string, error) {
+	if err := m.lockRuleSources(ctx); err != nil {
+		return "", err
+	}
+	defer m.ruleSourcesMu.Unlock()
 	name = strings.TrimSpace(name)
 	if isAirportRuleSource(name) {
 		return "", fmt.Errorf("机场规则源的出网跟随机场设置，不能单独修改")
@@ -78,8 +152,11 @@ func (m *Manager) SetRuleSourceOutbound(ctx context.Context, name, outbound stri
 	}
 	if v != "" && v != "direct" {
 		id, _ := strconv.ParseInt(v, 10, 64)
-		if _, err := m.GetSelfNode(ctx, id); err != nil {
-			return "", fmt.Errorf("自建节点 %d 不存在", id)
+		if _, gerr := m.GetSelfNode(ctx, id); gerr != nil {
+			if errors.Is(gerr, sql.ErrNoRows) {
+				return "", fmt.Errorf("自建节点 %d 不存在", id)
+			}
+			return "", joinRuleSourceRenameInternal(fmt.Errorf("查询自建节点 %d: %w", id, gerr), nil)
 		}
 	}
 	path, err := m.ResolveRuleManifestPath(ctx)
@@ -110,6 +187,10 @@ func (m *Manager) SetRuleSourceOutbound(ctx context.Context, name, outbound stri
 // RemoveRuleSource 按名称删除规则源并写回 manifest。
 // 不存在返回错误（消息含「不存在」）；删空返回错误（消息含「至少保留」）。
 func (m *Manager) RemoveRuleSource(ctx context.Context, name string) (string, error) {
+	if err := m.lockRuleSources(ctx); err != nil {
+		return "", err
+	}
+	defer m.ruleSourcesMu.Unlock()
 	name = strings.TrimSpace(name)
 	if isAirportRuleSource(name) {
 		id, ok := AirportIDFromRuleSourceName(name)
@@ -150,6 +231,11 @@ func (m *Manager) RemoveRuleSource(ctx context.Context, name string) (string, er
 	if err != nil {
 		return "", fmt.Errorf("读取规则源清单 %s: %w", path, err)
 	}
+	dir, derr := m.ResolveRulesOutputDir(ctx)
+	if derr != nil {
+		dir = resolveRuleSourceOutputDirFallback(path, mf.Output.Path)
+	}
+	dir = strings.TrimSpace(dir)
 	kept := make([]manifest.Source, 0, len(mf.Sources))
 	found := false
 	for _, s := range mf.Sources {
@@ -202,12 +288,20 @@ func (m *Manager) RemoveRuleSource(ctx context.Context, name string) (string, er
 			return "", joinRuleSourceRenameInternal(fmt.Errorf("清理方案最终组覆盖: %w", err), cleanup)
 		}
 	}
+	// 删除成功后再清理当前版本指针键；失败不阻断删除，版本文件作为历史保留。
+	if dir != "" {
+		_ = removeCurrentVersion(dir, name)
+	}
 	return path, nil
 }
 
 // UpdateRuleSourceOne 只更新指定名称的规则源，返回该源的结果。
 // name 不存在返回错误（消息含「不存在」）。
 func (m *Manager) UpdateRuleSourceOne(ctx context.Context, name string) ([]manifest.UpdateResult, error) {
+	if err := m.lockRuleSources(ctx); err != nil {
+		return nil, err
+	}
+	defer m.ruleSourcesMu.Unlock()
 	name = strings.TrimSpace(name)
 	mf, err := m.LoadRuleManifest(ctx)
 	if err != nil {
@@ -233,40 +327,63 @@ func (m *Manager) UpdateRuleSourceOne(ctx context.Context, name string) ([]manif
 	return results, uerr
 }
 
-// validateRuleSourceRenameName 校验可用于文件名的新名称。
+// ValidateRuleSourceName 校验新增规则源的最终生效名称。
+func ValidateRuleSourceName(name string) error {
+	return validateRuleSourceName(name, "规则源名称")
+}
+
+// validateRuleSourceName 校验可用于文件名的新增/改名名称。
 // 长度与尾随字符在改文件前拦截，避免最终由 os.Stat/os.Rename 报成 500。
-func validateRuleSourceRenameName(name string) error {
+func validateRuleSourceName(name, field string) error {
 	if strings.TrimSpace(name) == "" {
-		return fmt.Errorf("新名称不能为空")
+		return fmt.Errorf("%s不能为空", field)
 	}
 	if utf8.RuneCountInString(name) > 100 {
-		return fmt.Errorf("新名称不能超过 100 个字符")
+		return fmt.Errorf("%s不能超过 100 个字符", field)
 	}
 	// 文件名长度按字节算：多字节字符即使 rune 数合规，也可能超过 NAME_MAX。
 	// 预留 "-<时间戳>.<ext>" 的开销后取 200 字节。
 	if len(name) > 200 {
-		return fmt.Errorf("新名称过长（最多 200 字节，多字节字符按字节计）")
+		return fmt.Errorf("%s过长（最多 200 字节，多字节字符按字节计）", field)
+	}
+	if strings.HasPrefix(strings.ToLower(name), AirportRuleSourcePrefix) {
+		return fmt.Errorf("%s不能使用机场规则源保留前缀 %s", field, AirportRuleSourcePrefix)
 	}
 	if strings.ContainsAny(name, `/\:*?"<>|`) {
-		return fmt.Errorf("新名称不能包含 / \\ : * ? \" < > |")
+		return fmt.Errorf("%s不能包含 / \\ : * ? \" < > |", field)
 	}
 	if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
-		return fmt.Errorf("新名称不能以点或空格结尾")
+		return fmt.Errorf("%s不能以点或空格结尾", field)
 	}
 	for _, r := range name {
 		if r < 0x20 || r == 0x7f {
-			return fmt.Errorf("新名称不能包含控制字符")
+			return fmt.Errorf("%s不能包含控制字符", field)
 		}
 	}
 	if name == "." || name == ".." {
-		return fmt.Errorf("新名称不合法")
+		return fmt.Errorf("%s不合法", field)
 	}
 	return nil
 }
 
+// validateRuleSourceRenameName 校验可用于文件名的新名称。
+func validateRuleSourceRenameName(name string) error {
+	return validateRuleSourceName(name, "新名称")
+}
+
+// resolveRuleSourceOutputDirFallback 解析 ResolveRulesOutputDir 失败时的相对 output.path。
+// 相对路径按清单所在目录解析，避免相对进程 cwd 落错目录。
+func resolveRuleSourceOutputDirFallback(manifestPath, outputPath string) string {
+	dir := strings.TrimSpace(outputPath)
+	if dir == "" || filepath.IsAbs(dir) {
+		return dir
+	}
+	return filepath.Join(filepath.Dir(manifestPath), dir)
+}
+
 // ErrRuleSourceRenameInternal 标记规则源改名过程中的服务端失败（文件/清单/数据库）。
 // API 据此返回 500；名称、参数类错误保持 400。
-var ErrRuleSourceRenameInternal = errors.New("规则源改名内部失败")
+var ErrRuleSourceRenameInternal = errors.New("规则源内部失败")
 
 // renameCurrentVersion 把当前版本指针从旧源名迁移到新源名，并同步版本文件名。
 // 指针文件损坏或写入失败时返回错误，由改名流程回滚已改的文件。
@@ -347,6 +464,109 @@ func joinRuleSourceRenameInternal(cause error, cleanup []error) error {
 	return fmt.Errorf("%w: %w", ErrRuleSourceRenameInternal, withCleanup(cause, cleanup))
 }
 
+// wrapRuleSourceEditError 把清单节点编辑的内部序列化/回读错误标记为服务端内部失败。
+func wrapRuleSourceEditError(err error) error {
+	if errors.Is(err, manifest.ErrEditSourceInternal) {
+		return joinRuleSourceRenameInternal(err, nil)
+	}
+	return err
+}
+
+// RuleSourceEdit 描述一次规则源全量编辑。
+// 字段全部按全量语义解释：NewName 为空沿用 Name；InputFormat/OutboundNode 为空表示清空。
+type RuleSourceEdit struct {
+	Name         string
+	NewName      string
+	URL          string
+	InputFormat  string
+	OutboundNode string
+}
+
+// EditRuleSource 编辑远程规则源的名称、地址、输入格式与出网节点。
+// 名称变化时迁移版本文件、当前版本指针、方案绑定与最终组覆盖键；无改名时只写清单。
+func (m *Manager) EditRuleSource(ctx context.Context, edit RuleSourceEdit) (string, error) {
+	if err := m.lockRuleSources(ctx); err != nil {
+		return "", err
+	}
+	defer m.ruleSourcesMu.Unlock()
+
+	name := strings.TrimSpace(edit.Name)
+	if name == "" {
+		return "", fmt.Errorf("原名称不能为空")
+	}
+	if isAirportRuleSource(name) {
+		return "", fmt.Errorf("机场规则源由机场维护，不能单独编辑")
+	}
+	_, _, mf, err := m.loadRuleSourceManifestForChange(ctx)
+	if err != nil {
+		return "", err
+	}
+	var existing *manifest.Source
+	for i := range mf.Sources {
+		if mf.Sources[i].SourceName() == name {
+			existing = &mf.Sources[i]
+			break
+		}
+	}
+	if existing == nil {
+		return "", &RuleSourceNotFoundError{Name: name}
+	}
+	newName := strings.TrimSpace(edit.NewName)
+	if newName == "" {
+		newName = name
+	}
+	url := strings.TrimSpace(edit.URL)
+	if url == "" {
+		return "", fmt.Errorf("url 不能为空")
+	}
+	requestedFormat := strings.TrimSpace(edit.InputFormat)
+	var inputFormat string
+	if requestedFormat == strings.TrimSpace(existing.InputFormat) {
+		inputFormat = existing.InputFormat
+	} else {
+		normalized, nerr := NormalizeRuleSourceInputFormat(requestedFormat)
+		if nerr != nil {
+			return "", nerr
+		}
+		inputFormat = normalized
+	}
+	requestedOutbound := strings.TrimSpace(edit.OutboundNode)
+	var outbound string
+	if requestedOutbound == strings.TrimSpace(existing.OutboundNode) {
+		outbound = existing.OutboundNode
+	} else {
+		normalized, nerr := NormalizeOutboundNode(requestedOutbound)
+		if nerr != nil {
+			return "", nerr
+		}
+		if normalized != "" && normalized != "direct" {
+			id, _ := strconv.ParseInt(normalized, 10, 64)
+			if _, gerr := m.GetSelfNode(ctx, id); gerr != nil {
+				if errors.Is(gerr, sql.ErrNoRows) {
+					return "", fmt.Errorf("自建节点 %d 不存在", id)
+				}
+				return "", joinRuleSourceRenameInternal(fmt.Errorf("查询自建节点 %d: %w", id, gerr), nil)
+			}
+		}
+		outbound = normalized
+	}
+	if newName != name {
+		if err := validateRuleSourceRenameName(newName); err != nil {
+			return "", err
+		}
+		if strings.EqualFold(name, newName) {
+			return "", fmt.Errorf("新名称不能仅大小写不同")
+		}
+	}
+	patch := manifest.SourcePatch{
+		Name:         &newName,
+		URL:          &url,
+		InputFormat:  &inputFormat,
+		OutboundNode: &outbound,
+	}
+	return m.applyRuleSourceChange(ctx, name, newName, patch)
+}
+
 // RenameRuleSource 重命名远程规则源，并迁移版本文件、当前版本指针和方案绑定。
 //
 // 机场生成的规则源名称跟随机场，不能在这里改名；请修改机场名称。
@@ -356,6 +576,10 @@ func joinRuleSourceRenameInternal(cause error, cleanup []error) error {
 // 文件系统与 SQLite 无法共用一个事务，因此仍保留尽力回滚，并在回滚失败时
 // 在错误文本里列出需要人工检查的项目。
 func (m *Manager) RenameRuleSource(ctx context.Context, oldName, newName string) (string, error) {
+	if err := m.lockRuleSources(ctx); err != nil {
+		return "", err
+	}
+	defer m.ruleSourcesMu.Unlock()
 	oldName = strings.TrimSpace(oldName)
 	newName = strings.TrimSpace(newName)
 	if oldName == "" {
@@ -370,31 +594,74 @@ func (m *Manager) RenameRuleSource(ctx context.Context, oldName, newName string)
 	if oldName == newName {
 		return "", fmt.Errorf("新名称不能与原名称相同")
 	}
+	if strings.EqualFold(oldName, newName) {
+		return "", fmt.Errorf("新名称不能仅大小写不同")
+	}
+	patch := manifest.SourcePatch{Name: &newName}
+	return m.applyRuleSourceChange(ctx, oldName, newName, patch)
+}
+
+// loadRuleSourceManifestForChange 读取清单原始字节与解析模型。
+// 读取/解析失败按内部错误返回；调用方必须已持有 m.ruleSourcesMu。
+func (m *Manager) loadRuleSourceManifestForChange(ctx context.Context) (string, []byte, *manifest.Manifest, error) {
 	path, err := m.ResolveRuleManifestPath(ctx)
 	if err != nil {
-		return "", joinRuleSourceRenameInternal(err, nil)
+		return "", nil, nil, joinRuleSourceRenameInternal(err, nil)
+	}
+	oldManifest, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil, nil, joinRuleSourceRenameInternal(fmt.Errorf("读取规则源清单 %s: %w", path, err), nil)
 	}
 	mf, err := manifest.LoadManifestRaw(path)
 	if err != nil {
-		return "", joinRuleSourceRenameInternal(fmt.Errorf("读取规则源清单 %s: %w", path, err), nil)
+		return "", nil, nil, joinRuleSourceRenameInternal(fmt.Errorf("读取规则源清单 %s: %w", path, err), nil)
+	}
+	return path, oldManifest, mf, nil
+}
+
+// applyRuleSourceChange 是改名与编辑共用的清单/版本/指针/方案绑定变更流程。
+// 调用方必须已持有 m.ruleSourcesMu。无改名时只原子写回清单；改名时按既有顺序
+// 预检、迁移并回滚。
+func (m *Manager) applyRuleSourceChange(ctx context.Context, oldName, newName string, patch manifest.SourcePatch) (string, error) {
+	rename := newName != oldName
+
+	path, oldManifest, mf, err := m.loadRuleSourceManifestForChange(ctx)
+	if err != nil {
+		return "", err
 	}
 	found := false
 	for _, s := range mf.Sources {
-		if s.SourceName() == newName {
+		sn := s.SourceName()
+		if rename && strings.EqualFold(sn, newName) {
 			return "", fmt.Errorf("规则源 %q 已存在", newName)
 		}
-		if s.SourceName() == oldName {
+		if sn == oldName {
 			found = true
 		}
 	}
 	if !found {
-		return "", fmt.Errorf("规则源 %q 不存在", oldName)
+		return "", &RuleSourceNotFoundError{Name: oldName}
+	}
+
+	if !rename {
+		newBytes, err := manifest.EditSource(oldManifest, oldName, patch)
+		if err != nil {
+			return "", wrapRuleSourceEditError(err)
+		}
+		if err := manifest.SaveManifestBytes(path, newBytes); err != nil {
+			var cleanup []error
+			if werr := fsutil.WriteFileAtomic(path, oldManifest, 0, false); werr != nil {
+				cleanup = append(cleanup, fmt.Errorf("恢复规则源清单 %s: %w", path, werr))
+			}
+			return "", joinRuleSourceRenameInternal(fmt.Errorf("写规则源清单 %s: %w", path, err), cleanup)
+		}
+		return path, nil
 	}
 
 	ext := extForRuleSourceFormat(mf.Output.Format)
 	dir, derr := m.ResolveRulesOutputDir(ctx)
 	if derr != nil {
-		dir = mf.Output.Path
+		dir = resolveRuleSourceOutputDirFallback(path, mf.Output.Path)
 	}
 	dir = strings.TrimSpace(dir)
 
@@ -456,18 +723,10 @@ func (m *Manager) RenameRuleSource(ctx context.Context, oldName, newName string)
 		}
 	}
 
-	// 3) 修改清单对象并校验；读取原始字节供失败恢复使用。
-	for i := range mf.Sources {
-		if mf.Sources[i].SourceName() == oldName {
-			mf.Sources[i].Name = newName
-		}
-	}
-	if err := mf.ValidateForWrite(); err != nil {
-		return "", err
-	}
-	oldManifest, err := os.ReadFile(path)
+	// 3) 节点级修改清单字节并校验；失败发生在改版本文件之前。
+	newBytes, err := manifest.EditSource(oldManifest, oldName, patch)
 	if err != nil {
-		return "", joinRuleSourceRenameInternal(fmt.Errorf("读取规则源清单 %s: %w", path, err), nil)
+		return "", wrapRuleSourceEditError(err)
 	}
 
 	// 4) 文件阶段：版本文件 + 当前版本指针。任一失败都反向恢复。
@@ -484,7 +743,7 @@ func (m *Manager) RenameRuleSource(ctx context.Context, oldName, newName string)
 	}
 
 	// 5) 写清单。失败时恢复指针、版本文件与可能被截断的清单。
-	if err := manifest.SaveManifest(path, mf); err != nil {
+	if err := manifest.SaveManifestBytes(path, newBytes); err != nil {
 		var cleanup []error
 		if werr := fsutil.WriteFileAtomic(path, oldManifest, 0, false); werr != nil {
 			cleanup = append(cleanup, fmt.Errorf("恢复规则源清单 %s: %w", path, werr))

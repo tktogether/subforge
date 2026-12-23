@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,6 +36,8 @@ type RuleSourceStatus struct {
 	Dir      string   `json:"dir"`
 	Versions []string `json:"versions"`
 	Latest   string   `json:"latest"`
+	// InputFormat 是来源的输入格式（空=自动识别，另可为 auto/ini/clash/yaml）。
+	InputFormat string `json:"input_format"`
 	// Origin 是来源类型：airport（机场订阅生成）/ remote（远程清单）。
 	Origin string `json:"origin"`
 	// Label 是界面展示名：机场源去掉内部前缀，远程源等于 name。
@@ -146,6 +149,10 @@ func RuleManifestTemplate() string {
 
 // EnsureRuleManifest 不存在时写入默认清单模板；force 时先备份 <path>.bak 再覆盖。
 func (m *Manager) EnsureRuleManifest(ctx context.Context, force bool) (string, bool, error) {
+	if err := m.lockRuleSources(ctx); err != nil {
+		return "", false, err
+	}
+	defer m.ruleSourcesMu.Unlock()
 	path, err := m.ResolveRuleManifestPath(ctx)
 	if err != nil {
 		return "", false, err
@@ -158,7 +165,12 @@ func (m *Manager) EnsureRuleManifest(ctx context.Context, force bool) (string, b
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return path, false, err
 	}
-	if err := fsutil.WriteFileAtomic(path, []byte(RuleManifestTemplate()), 0o644, exists && force); err != nil {
+	if exists {
+		if cerr := os.Chmod(path, 0o600); cerr != nil && runtime.GOOS != "windows" {
+			return path, false, fmt.Errorf("设置清单权限 %s: %w", path, cerr)
+		}
+	}
+	if err := fsutil.WriteFileAtomic(path, []byte(RuleManifestTemplate()), 0o600, exists && force); err != nil {
 		return path, false, err
 	}
 	return path, true, nil
@@ -292,6 +304,25 @@ func setCurrentVersion(dir, name, version string) error {
 	defer currentVersionsMu.Unlock()
 	versions := loadCurrentVersions(dir)
 	versions[name] = version
+	return saveCurrentVersions(dir, versions)
+}
+
+// removeCurrentVersion 删除某 source 的当前版本指针键（读-改-写，加锁）。
+// 指针文件不存在或键不存在时为空操作；损坏的状态文件返回错误。
+func removeCurrentVersion(dir, name string) error {
+	if strings.TrimSpace(dir) == "" {
+		return nil
+	}
+	currentVersionsMu.Lock()
+	defer currentVersionsMu.Unlock()
+	versions, err := loadCurrentVersionsStrict(dir)
+	if err != nil {
+		return err
+	}
+	if _, ok := versions[name]; !ok {
+		return nil
+	}
+	delete(versions, name)
 	return saveCurrentVersions(dir, versions)
 }
 
@@ -476,6 +507,7 @@ func (m *Manager) ListRuleSources(ctx context.Context) ([]RuleSourceStatus, erro
 			Dir:          dir,
 			Versions:     versions,
 			Label:        name,
+			InputFormat:  s.InputFormat,
 			OutboundNode: s.OutboundNode,
 		}
 		if isAirportRuleSource(name) {
@@ -637,6 +669,10 @@ func ruleLineTarget(line string) string {
 // UpdateRemoteRuleSources 只更新远程清单源；机场规则源由机场刷新路径更新，
 // 避免把机场订阅的完整 YAML（含节点配置）写进规则产物。
 func (m *Manager) UpdateRemoteRuleSources(ctx context.Context) ([]manifest.UpdateResult, error) {
+	if err := m.lockRuleSources(ctx); err != nil {
+		return nil, err
+	}
+	defer m.ruleSourcesMu.Unlock()
 	mf, err := m.LoadRuleManifest(ctx)
 	if err != nil {
 		return nil, err
@@ -663,6 +699,10 @@ func (m *Manager) UpdateRemoteRuleSources(ctx context.Context) ([]manifest.Updat
 // UpdateRuleSources 执行一次全量更新，返回每个源的结果。
 // 成功写出的源会把「当前版本」指针指向刚生成的新版本。
 func (m *Manager) UpdateRuleSources(ctx context.Context) ([]manifest.UpdateResult, error) {
+	if err := m.lockRuleSources(ctx); err != nil {
+		return nil, err
+	}
+	defer m.ruleSourcesMu.Unlock()
 	mf, err := m.LoadRuleManifest(ctx)
 	if err != nil {
 		return nil, err
@@ -680,6 +720,10 @@ func (m *Manager) UpdateRuleSources(ctx context.Context) ([]manifest.UpdateResul
 // 不删除任何版本文件；只有 1 版（或已指向首个版本）时返回可回滚版本不足。
 // name 不存在时返回错误（错误消息里含该 name）。
 func (m *Manager) RollbackRuleSource(ctx context.Context, name string) (string, error) {
+	if err := m.lockRuleSources(ctx); err != nil {
+		return "", err
+	}
+	defer m.ruleSourcesMu.Unlock()
 	mf, err := m.LoadRuleManifest(ctx)
 	if err != nil {
 		return "", err

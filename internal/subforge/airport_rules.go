@@ -29,6 +29,10 @@ type AirportRuleSourceResult struct {
 // 由方案显式绑定后在订阅里内联。规则条目的目标仍是原分组名，分组由机场导入路径
 // 单独维护。
 func (m *Manager) SaveAirportRuleSource(ctx context.Context, airportName string, airportID int64, url string, rules []string, providers []model.RuleProvider) (AirportRuleSourceResult, error) {
+	if err := m.lockRuleSources(ctx); err != nil {
+		return AirportRuleSourceResult{}, err
+	}
+	defer m.ruleSourcesMu.Unlock()
 	name := AirportRuleSourceName(airportName, airportID)
 	// 机场改名后复用已有源名，避免同一个机场出现两个规则源、方案绑定留在旧源上。
 	if sources, lerr := m.ListRuleSources(ctx); lerr == nil {
@@ -94,6 +98,7 @@ func (m *Manager) SaveAirportRuleSource(ctx context.Context, airportName string,
 
 // upsertManifestSource 按内部名新增或更新 manifest source。
 // 机场源使用保留前缀，重名时更新 URL/类型（机场地址可能被用户改过）。
+// 调用方必须已持有 m.ruleSourcesMu。
 func (m *Manager) upsertManifestSource(ctx context.Context, src manifest.Source) error {
 	path, err := m.ResolveRuleManifestPath(ctx)
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tktogether/subforge/internal/manifest"
@@ -27,6 +28,10 @@ import (
 type Manager struct {
 	db      *store.DB
 	dataDir string
+	// ruleSourcesMu 串行化规则源相关写操作（清单、版本文件、当前版本指针）。
+	// 锁顺序固定为 ruleSourcesMu → currentVersionsMu，避免死锁。
+	// 产品按单实例部署，不保证多实例并发写同一数据目录。
+	ruleSourcesMu sync.Mutex
 	// outboundClientFor 按来源的出网选择返回 HTTP 客户端；控制台启动时注入。
 	outboundClientFor func(ctx context.Context, outbound string) (*http.Client, error)
 }
@@ -322,6 +327,9 @@ func NormalizeAirportFailurePolicy(raw string) (string, error) {
 		return "", fmt.Errorf("失败策略必须是 %s 或 %s", AirportFailureIgnore, AirportFailureError)
 	}
 }
+
+// ErrSelfNodeLookupInternal 标记查询自建节点时的非「记录不存在」错误（如数据库故障）。
+var ErrSelfNodeLookupInternal = errors.New("查询自建节点内部错误")
 
 // NormalizeOutboundNode 校验来源出网节点：空=跟随默认，direct=强制直连，
 // 数字=自建节点 ID。存在性由调用方按库校验。
