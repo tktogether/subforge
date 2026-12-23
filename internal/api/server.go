@@ -324,6 +324,7 @@ func (s *Server) Routes() http.Handler {
 	r.Post("/api/rule-sources", s.handleAPIRuleSourcesAdd)
 	r.Post("/api/rule-sources/remove", s.handleAPIRuleSourcesRemove)
 	r.Post("/api/rule-sources/outbound", s.handleAPIRuleSourceOutbound)
+	r.Post("/api/rule-sources/edit", s.handleAPIRuleSourceEdit)
 	r.Post("/api/rule-sources/rename", s.handleAPIRuleSourceRename)
 	r.Post("/api/rule-sources/update-one", s.handleAPIRuleSourcesUpdateOne)
 	r.Get("/api/configs", s.handleAPIConfigs)

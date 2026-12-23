@@ -121,10 +121,22 @@ func validateOutboundNode(ctx context.Context, m *subforge.Manager, raw string) 
 	if v != "" && v != "direct" {
 		id, _ := strconv.ParseInt(v, 10, 64)
 		if _, err := m.GetSelfNode(ctx, id); err != nil {
-			return "", fmt.Errorf("自建节点 %d 不存在", id)
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", fmt.Errorf("自建节点 %d 不存在", id)
+			}
+			return "", fmt.Errorf("%w: 查询自建节点 %d: %v", subforge.ErrSelfNodeLookupInternal, id, err)
 		}
 	}
 	return v, nil
+}
+
+// writeOutboundNodeError 把出网节点校验失败映射为 400；自建节点查询内部失败映射为 500。
+func (s *Server) writeOutboundNodeError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, subforge.ErrSelfNodeLookupInternal) {
+		s.writeAPIError(w, r, http.StatusInternalServerError, err)
+		return
+	}
+	s.writeAPIError(w, r, http.StatusBadRequest, err)
 }
 
 // validateProxyGroup 校验分组输入，返回规范化后的 type（空 -> "select"，统一小写）。
@@ -232,7 +244,7 @@ func (s *Server) handleAPIAirports(w http.ResponseWriter, r *http.Request) {
 		}
 		outbound, oerr := validateOutboundNode(r.Context(), m, req.OutboundNode)
 		if oerr != nil {
-			s.writeAPIError(w, r, http.StatusBadRequest, oerr)
+			s.writeOutboundNodeError(w, r, oerr)
 			return
 		}
 		a, err := m.AddAirport(r.Context(), req.Name, req.SubscriptionURL, req.Remarks, req.Enabled)
@@ -333,7 +345,7 @@ func (s *Server) handleAPIAirport(w http.ResponseWriter, r *http.Request) {
 		if req.OutboundNode != nil {
 			v, verr := validateOutboundNode(r.Context(), m, *req.OutboundNode)
 			if verr != nil {
-				s.writeAPIError(w, r, http.StatusBadRequest, verr)
+				s.writeOutboundNodeError(w, r, verr)
 				return
 			}
 			outboundPtr = &v

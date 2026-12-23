@@ -68,7 +68,11 @@ func (s *Server) importRulesToLibrary(ctx context.Context, m *subforge.Manager, 
 	if len(dec.Rules) > 0 {
 		src, serr := m.SaveAirportRuleSource(ctx, a.Name, a.ID, a.SubscriptionURL, dec.Rules, dec.RuleProviders)
 		if serr != nil {
-			return subforge.ImportResult{Warnings: []string{}}, []string{}, &importHTTPError{http.StatusInternalServerError, fmt.Errorf("保存机场规则源失败: %w", serr)}
+			status := http.StatusInternalServerError
+			if errors.Is(serr, subforge.ErrRuleSourcesBusy) {
+				status = http.StatusServiceUnavailable
+			}
+			return subforge.ImportResult{Warnings: []string{}}, []string{}, &importHTTPError{status, fmt.Errorf("保存机场规则源失败: %w", serr)}
 		}
 		ir.RuleSourceName = src.Name
 		ir.RuleSourceVersion = src.Version

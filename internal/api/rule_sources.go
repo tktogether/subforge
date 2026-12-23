@@ -218,6 +218,10 @@ func (s *Server) handleAPIRuleSourcesInit(w http.ResponseWriter, r *http.Request
 	force := isTruthyQuery(r.URL.Query().Get("force"))
 	path, created, err := m.EnsureRuleManifest(r.Context(), force)
 	if err != nil {
+		if errors.Is(err, subforge.ErrRuleSourcesBusy) {
+			s.writeAPIError(w, r, http.StatusServiceUnavailable, err)
+			return
+		}
 		s.writeAPIError(w, r, http.StatusInternalServerError, err)
 		return
 	}
@@ -271,6 +275,10 @@ func (s *Server) handleAPIRuleSourcesUpdate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	remoteResults, remoteErr := m.UpdateRemoteRuleSources(r.Context())
+	if errors.Is(remoteErr, subforge.ErrRuleSourcesBusy) {
+		s.writeAPIError(w, r, http.StatusServiceUnavailable, remoteErr)
+		return
+	}
 	byName := make(map[string]manifest.UpdateResult, len(remoteResults))
 	for _, res := range remoteResults {
 		byName[res.Source] = res
@@ -285,6 +293,10 @@ func (s *Server) handleAPIRuleSourcesUpdate(w http.ResponseWriter, r *http.Reque
 			res = got
 		} else {
 			res = manifest.UpdateResult{Source: src.Name, Err: fmt.Errorf("远程源未更新")}
+		}
+		if errors.Is(res.Err, subforge.ErrRuleSourcesBusy) {
+			s.writeAPIError(w, r, http.StatusServiceUnavailable, res.Err)
+			return
 		}
 		if res.Err == nil {
 			allFailed = false
@@ -356,6 +368,10 @@ func (s *Server) handleAPIRuleSourcesRollback(w http.ResponseWriter, r *http.Req
 	}
 	path, err := m.RollbackRuleSource(r.Context(), strings.TrimSpace(req.Name))
 	if err != nil {
+		if errors.Is(err, subforge.ErrRuleSourcesBusy) {
+			s.writeAPIError(w, r, http.StatusServiceUnavailable, err)
+			return
+		}
 		if strings.Contains(err.Error(), "不存在") {
 			s.writeAPIError(w, r, http.StatusNotFound, err)
 			return
@@ -494,15 +510,31 @@ func (s *Server) handleAPIRuleSourcesAdd(w http.ResponseWriter, r *http.Request)
 		s.writeAPIError(w, r, http.StatusBadRequest, fmt.Errorf("url 不能为空"))
 		return
 	}
+	effectiveName := strings.TrimSpace(req.Name)
+	if effectiveName == "" {
+		effectiveName = manifest.DeriveSourceName(req.URL)
+	}
+	if err := subforge.ValidateRuleSourceName(effectiveName); err != nil {
+		s.writeAPIError(w, r, http.StatusBadRequest, err)
+		return
+	}
+	if _, err := subforge.NormalizeRuleSourceInputFormat(req.InputFormat); err != nil {
+		s.writeAPIError(w, r, http.StatusBadRequest, err)
+		return
+	}
 	outbound, oerr := validateOutboundNode(r.Context(), m, req.OutboundNode)
 	if oerr != nil {
-		s.writeAPIError(w, r, http.StatusBadRequest, oerr)
+		s.writeOutboundNodeError(w, r, oerr)
 		return
 	}
 	path, created, err := m.AddRuleSource(r.Context(), manifest.Source{
 		Name: req.Name, URL: req.URL, InputFormat: req.InputFormat, OutboundNode: outbound,
 	})
 	if err != nil {
+		if errors.Is(err, subforge.ErrRuleSourcesBusy) {
+			s.writeAPIError(w, r, http.StatusServiceUnavailable, err)
+			return
+		}
 		if strings.Contains(err.Error(), "已存在") {
 			s.writeAPIError(w, r, http.StatusConflict, err)
 			return
@@ -541,11 +573,15 @@ func (s *Server) handleAPIRuleSourceOutbound(w http.ResponseWriter, r *http.Requ
 	}
 	outbound, oerr := validateOutboundNode(r.Context(), m, req.OutboundNode)
 	if oerr != nil {
-		s.writeAPIError(w, r, http.StatusBadRequest, oerr)
+		s.writeOutboundNodeError(w, r, oerr)
 		return
 	}
 	path, err := m.SetRuleSourceOutbound(r.Context(), req.Name, outbound)
 	if err != nil {
+		if errors.Is(err, subforge.ErrRuleSourcesBusy) {
+			s.writeAPIError(w, r, http.StatusServiceUnavailable, err)
+			return
+		}
 		if strings.Contains(err.Error(), "不存在") {
 			s.writeAPIError(w, r, http.StatusNotFound, err)
 			return
@@ -579,6 +615,10 @@ func (s *Server) handleAPIRuleSourcesRemove(w http.ResponseWriter, r *http.Reque
 	}
 	path, err := m.RemoveRuleSource(r.Context(), strings.TrimSpace(req.Name))
 	if err != nil {
+		if errors.Is(err, subforge.ErrRuleSourcesBusy) {
+			s.writeAPIError(w, r, http.StatusServiceUnavailable, err)
+			return
+		}
 		if strings.Contains(err.Error(), "机场规则源") {
 			s.writeAPIError(w, r, http.StatusBadRequest, err)
 			return
@@ -627,6 +667,10 @@ func (s *Server) handleAPIRuleSourcesUpdateOne(w http.ResponseWriter, r *http.Re
 	if strings.HasPrefix(name, subforge.AirportRuleSourcePrefix) {
 		res := s.updateAirportRuleSource(r.Context(), m, name)
 		if res.Err != nil {
+			if errors.Is(res.Err, subforge.ErrRuleSourcesBusy) {
+				s.writeAPIError(w, r, http.StatusServiceUnavailable, res.Err)
+				return
+			}
 			s.writeRuleSourceFailure(w, res.Err, ruleSourceResults([]manifest.UpdateResult{res}))
 			return
 		}
@@ -636,6 +680,10 @@ func (s *Server) handleAPIRuleSourcesUpdateOne(w http.ResponseWriter, r *http.Re
 	}
 	results, err := m.UpdateRuleSourceOne(r.Context(), name)
 	if err != nil {
+		if errors.Is(err, subforge.ErrRuleSourcesBusy) {
+			s.writeAPIError(w, r, http.StatusServiceUnavailable, err)
+			return
+		}
 		if strings.Contains(err.Error(), "不存在") {
 			s.writeAPIError(w, r, http.StatusNotFound, err)
 			return
@@ -721,6 +769,68 @@ func (s *Server) handleAPIRuleSourceConflicts(w http.ResponseWriter, r *http.Req
 	s.writeJSON(w, http.StatusOK, map[string]any{"total": total, "samples": samples})
 }
 
+// handleAPIRuleSourceEdit 处理 POST /api/rule-sources/edit。
+func (s *Server) handleAPIRuleSourceEdit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.writeAPIError(w, r, http.StatusMethodNotAllowed, fmt.Errorf("仅支持 POST"))
+		return
+	}
+	m, ok := s.subManagerOr503(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name         string `json:"name"`
+		NewName      string `json:"new_name"`
+		URL          string `json:"url"`
+		InputFormat  string `json:"input_format"`
+		OutboundNode string `json:"outbound_node"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.writeAPIError(w, r, http.StatusBadRequest, err)
+		return
+	}
+	path, err := m.EditRuleSource(r.Context(), subforge.RuleSourceEdit{
+		Name:         req.Name,
+		NewName:      req.NewName,
+		URL:          req.URL,
+		InputFormat:  req.InputFormat,
+		OutboundNode: req.OutboundNode,
+	})
+	if err != nil {
+		if errors.Is(err, subforge.ErrRuleSourcesBusy) {
+			s.writeAPIError(w, r, http.StatusServiceUnavailable, err)
+			return
+		}
+		// 内部失败必须先于错误分类判断：内部错误报文也可能包含「不存在」等字样。
+		if errors.Is(err, subforge.ErrRuleSourceRenameInternal) {
+			s.writeAPIError(w, r, http.StatusInternalServerError, err)
+			return
+		}
+		var notFound *subforge.RuleSourceNotFoundError
+		if errors.As(err, &notFound) {
+			s.writeAPIError(w, r, http.StatusNotFound, err)
+			return
+		}
+		if strings.Contains(err.Error(), "已存在") {
+			s.writeAPIError(w, r, http.StatusConflict, err)
+			return
+		}
+		s.writeAPIError(w, r, http.StatusBadRequest, err)
+		return
+	}
+	effectiveName := strings.TrimSpace(req.NewName)
+	if effectiveName == "" {
+		effectiveName = strings.TrimSpace(req.Name)
+	}
+	s.wakeArtifactRebuild()
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"manifest_path": path,
+		"name":          effectiveName,
+	})
+}
+
 // handleAPIRuleSourceRename 处理 POST /api/rule-sources/rename。
 func (s *Server) handleAPIRuleSourceRename(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -741,6 +851,10 @@ func (s *Server) handleAPIRuleSourceRename(w http.ResponseWriter, r *http.Reques
 	}
 	path, err := m.RenameRuleSource(r.Context(), req.Name, req.NewName)
 	if err != nil {
+		if errors.Is(err, subforge.ErrRuleSourcesBusy) {
+			s.writeAPIError(w, r, http.StatusServiceUnavailable, err)
+			return
+		}
 		// 参数/名称冲突是 400；文件、清单或数据库失败是服务端问题，不能伪装成参数错误。
 		if errors.Is(err, subforge.ErrRuleSourceRenameInternal) {
 			s.writeAPIError(w, r, http.StatusInternalServerError, err)
