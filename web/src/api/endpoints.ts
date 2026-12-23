@@ -383,6 +383,8 @@ export interface RuleSourceStatus {
   airport_missing?: boolean
   /** 拉取出网：空=跟随默认，direct=直连，数字=自建节点 ID */
   outbound_node?: string
+  /** 输入格式：空=自动识别，或 ini/clash/yaml 等历史值 */
+  input_format?: string
 }
 export type RuleSource = RuleSourceStatus
 
@@ -771,6 +773,8 @@ export const endpoints = {
     api.post<OkResponse>('/api/rule-sources/remove', { name }),
   renameRuleSource: (name: string, newName: string): Promise<{ ok: boolean; name: string }> =>
     api.post<{ ok: boolean; name: string }>('/api/rule-sources/rename', { name, new_name: newName }),
+  editRuleSource: (body: { name: string; new_name?: string; url: string; input_format?: string; outbound_node?: string }): Promise<{ ok: boolean; manifest_path: string; name: string }> =>
+    api.post<{ ok: boolean; manifest_path: string; name: string }>('/api/rule-sources/edit', body),
   updateRuleSourceOne: (name: string): Promise<{ results: RuleSourceUpdateResult[] }> =>
     api.post<{ results: RuleSourceUpdateResult[] }>('/api/rule-sources/update-one', { name }),
   testPipeline: (body: { name: string; steps: unknown[]; nodes?: unknown[] }): Promise<NodePreviewResult> =>

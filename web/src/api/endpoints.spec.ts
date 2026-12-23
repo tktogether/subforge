@@ -82,6 +82,20 @@ describe('endpoints', () => {
     expect(result).toEqual(data)
   })
 
+  it('editRuleSource → POST /api/rule-sources/edit', async () => {
+    const data = { ok: true, manifest_path: '/m/manifest.yaml', name: 'src2' }
+    const body = { name: 'src', new_name: 'src2', url: 'https://example.com/rules.yaml', input_format: 'ini', outbound_node: 'direct' }
+    fetchMock.mockResolvedValue(respond(data))
+    const result = await endpoints.editRuleSource(body)
+    expect(fetchMock).toHaveBeenCalledWith('/api/rule-sources/edit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: expect.any(AbortSignal),
+    })
+    expect(result).toEqual(data)
+  })
+
   it('testPipeline → POST /api/pipelines/test', async () => {
     const data = { name: 'p', before_count: 1, after_count: 1, before: [], after: [], warnings: [] }
     fetchMock.mockResolvedValue(respond(data))

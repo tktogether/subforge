@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { endpoints, type RuleSource, type RuleSourceUpdateResult, type RuleSourcesResponse, type SelfNode } from '../api/endpoints'
 import { errorDetail, errorMessage } from '../composables/useAsync'
 import { notify } from '../composables/useNotify'
@@ -50,24 +50,74 @@ function outboundLabel(value: string): string {
   return outboundNames.value.get(value) ?? `节点 ${value}`
 }
 
-const outboundDialog = ref(false)
-const outboundName = ref('')
-const outboundValue = ref('')
-const outboundSaving = ref(false)
-const renameDialog = ref(false)
-const renameName = ref('')
-const renameValue = ref('')
-const renameSaving = ref(false)
-// 改名失败可能是跨文件的中间状态：主文案给一句话，原始报文进可展开的详情。
-const renameError = ref('')
-const renameErrorDetail = ref('')
+const editDialog = ref(false)
+const editOriginalName = ref('')
+const editName = ref('')
+const editUrl = ref('')
+const editFormat = ref('')
+const editOutbound = ref('')
+const editSaving = ref(false)
+const editError = ref('')
+const editErrorDetail = ref('')
+const editNameInput = ref<HTMLInputElement | null>(null)
+const editSnapshot = ref({ name: '', url: '', format: '', formatOriginal: '', outbound: '' })
+
 const updatingOne = ref('')
-// updating 表示「有一条会改动版本状态的请求正在飞」：全部更新、单源更新、回滚、生成 MRS。
+// updating 表示「有一条会改动版本状态的请求正在飞」：全部更新、单源更新、回滚、生成 MRS、新增、删除、编辑。
 // 请求期间把所有会再次发请求的按钮一起 disable —— 之前没有这个状态，双击「全部更新」
 // 会真的发两次请求、写两次版本文件（D-12）。
 const updating = ref(false)
 // updatingAll 单独标记「全部更新」这一路，用于 update-all 按钮自己的 loading。
 const updatingAll = ref(false)
+
+const FORMAT_OPTIONS = [
+  { title: '自动识别', value: '' },
+  { title: 'ini', value: 'ini' },
+  { title: 'clash', value: 'clash' },
+]
+
+function normalizeEditFormat(raw?: string): string {
+  const value = (raw ?? '').trim()
+  const lower = value.toLowerCase()
+  if (lower === '' || lower === 'auto') return ''
+  if (lower === 'ini' || lower === 'clash') return lower
+  return value
+}
+
+const editFormatOptions = computed(() => {
+  const original = editSnapshot.value.format
+  if (original !== '' && !FORMAT_OPTIONS.some((opt) => opt.value === original.toLowerCase())) {
+    return [...FORMAT_OPTIONS, { title: `${original}（历史值）`, value: original }]
+  }
+  return FORMAT_OPTIONS
+})
+
+const editOutboundOptions = computed(() => {
+  const original = editSnapshot.value.outbound
+  if (original !== '' && !outboundItems.value.some((opt) => opt.value === original)) {
+    return [...outboundItems.value, { title: `节点 ${original}（不存在或已停用）`, value: original }]
+  }
+  return outboundItems.value
+})
+
+const editDirty = computed(() => {
+  const snap = editSnapshot.value
+  return (
+    editName.value.trim() !== snap.name ||
+    editUrl.value.trim() !== snap.url ||
+    editFormat.value.trim() !== snap.format ||
+    editOutbound.value.trim() !== snap.outbound
+  )
+})
+
+const editCanSave = computed(
+  () =>
+    editDirty.value &&
+    editName.value.trim() !== '' &&
+    editUrl.value.trim() !== '' &&
+    !editSaving.value &&
+    !updating.value,
+)
 
 const updateResults = ref<RuleSourceUpdateResult[]>([])
 const showUpdateResults = ref(false)
@@ -133,7 +183,7 @@ async function doRollback(name: string): Promise<void> {
     body: '回滚会把该规则源的当前版本换成上一个版本，订阅产物在下一次生成时才会变化。回滚只切换当前版本，不删除任何版本文件，也不改配置。',
     confirmText: '确认回滚',
   })
-  if (!ok) return
+  if (!ok || updating.value) return
   updating.value = true
   try {
     const r = await endpoints.rollbackRuleSource(name)
@@ -147,6 +197,7 @@ async function doRollback(name: string): Promise<void> {
 }
 
 function openMrs(name: string): void {
+  if (updating.value) return
   mrsName.value = name
   mrsBehavior.value = 'domain'
   mrsDialog.value = true
@@ -168,6 +219,7 @@ async function doMrs(): Promise<void> {
 }
 
 function openAdd(): void {
+  if (updating.value) return
   addName.value = ''
   addUrl.value = ''
   addFormat.value = ''
@@ -176,7 +228,8 @@ function openAdd(): void {
 }
 
 async function confirmAdd(): Promise<void> {
-  if (!addUrl.value.trim() || addSaving.value) return
+  if (!addUrl.value.trim() || addSaving.value || updating.value) return
+  updating.value = true
   addSaving.value = true
   try {
     await endpoints.addRuleSource({
@@ -192,75 +245,105 @@ async function confirmAdd(): Promise<void> {
     notify(errorMessage(err), 'error')
   } finally {
     addSaving.value = false
+    updating.value = false
   }
 }
 
-function openOutbound(source: RuleSource): void {
-  if (source.origin === 'airport') return
-  outboundName.value = source.name
-  outboundValue.value = source.outbound_node ?? ''
-  outboundDialog.value = true
+function closeEdit(): void {
+  if (editSaving.value) return
+  editDialog.value = false
 }
 
-async function confirmOutbound(): Promise<void> {
-  if (outboundSaving.value) return
-  outboundSaving.value = true
-  try {
-    await endpoints.setRuleSourceOutbound(outboundName.value, outboundValue.value)
-    outboundDialog.value = false
-    notify('出网节点已保存', 'ok')
-    await load()
-  } catch (err) {
-    notify(errorMessage(err), 'error')
-  } finally {
-    outboundSaving.value = false
+function openEdit(source: RuleSource): void {
+  if (source.origin === 'airport' || updating.value) return
+  const rawFormat = (source.input_format ?? '').trim()
+  const format = normalizeEditFormat(rawFormat)
+  const outbound = (source.outbound_node ?? '').trim()
+  editOriginalName.value = source.name
+  editName.value = source.name
+  editUrl.value = source.url
+  editFormat.value = format
+  editOutbound.value = outbound
+  editSnapshot.value = {
+    name: source.name.trim(),
+    url: source.url.trim(),
+    format,
+    formatOriginal: rawFormat,
+    outbound,
   }
+  editError.value = ''
+  editErrorDetail.value = ''
+  editDialog.value = true
+  void nextTick(() => {
+    editNameInput.value?.focus()
+  })
 }
 
-function openRename(source: RuleSource): void {
-  if (source.origin === 'airport') return
-  renameName.value = source.name
-  renameValue.value = source.name
-  renameError.value = ''
-  renameErrorDetail.value = ''
-  renameDialog.value = true
-}
-
-async function confirmRename(): Promise<void> {
-  if (renameSaving.value) return
-  const next = renameValue.value.trim()
-  if (next === '' || next === renameName.value) return
-  renameSaving.value = true
-  renameError.value = ''
-  renameErrorDetail.value = ''
+async function confirmEdit(): Promise<void> {
+  if (updating.value || editSaving.value) return
+  const newName = editName.value.trim()
+  const newUrl = editUrl.value.trim()
+  const newFormat = editFormat.value.trim()
+  const newOutbound = editOutbound.value.trim()
+  if (newName === '' || newUrl === '' || !editDirty.value) return
+  const snapshot = editSnapshot.value
+  const formatChanged = newFormat !== snapshot.format
+  const submittedFormat = formatChanged ? newFormat : snapshot.formatOriginal
+  const renamed = newName !== snapshot.name
+  const uriOrFormatChanged = newUrl !== snapshot.url || formatChanged
+  updating.value = true
+  editSaving.value = true
+  editError.value = ''
+  editErrorDetail.value = ''
   try {
-    await endpoints.renameRuleSource(renameName.value, next)
-    renameDialog.value = false
-    notify('已改名为 ' + next, 'ok')
+    await endpoints.editRuleSource({
+      name: editOriginalName.value,
+      new_name: newName,
+      url: newUrl,
+      input_format: submittedFormat,
+      outbound_node: newOutbound,
+    })
+    editDialog.value = false
+    if (uriOrFormatChanged) {
+      if (renamed) {
+        notify(`已保存，已改名为 ${newName}；地址或格式变更需点击「更新」后生效`, 'ok')
+      } else {
+        notify('已保存，地址或格式变更需点击「更新」后生效', 'ok')
+      }
+    } else if (renamed) {
+      notify('已改名为 ' + newName, 'ok')
+    } else {
+      notify('已保存', 'ok')
+    }
     await load()
   } catch (err) {
-    renameError.value = errorMessage(err)
-    renameErrorDetail.value = errorDetail(err)
+    editError.value = errorMessage(err)
+    editErrorDetail.value = errorDetail(err)
     notify(errorMessage(err), 'error')
   } finally {
-    renameSaving.value = false
+    editSaving.value = false
+    updating.value = false
   }
 }
 
 async function confirmRemove(name: string): Promise<void> {
+  if (updating.value) return
   const ok = await confirmAction({
     title: '删除规则源「' + name + '」？',
     body: '该源的本地版本文件不会被删除。',
     confirmText: '删除',
     danger: true,
   })
-  if (!ok) return
+  if (!ok || updating.value) return
+  updating.value = true
   try {
     await endpoints.removeRuleSource(name)
     notify('已删除: ' + name, 'ok')
     await load()
   } catch (err) {
     notify(errorMessage(err), 'error')
+  } finally {
+    updating.value = false
   }
 }
 
@@ -316,6 +399,12 @@ async function updateOne(name: string): Promise<void> {
 
 function originText(s: RuleSource): string {
   return s.origin === 'airport' ? '机场' : '远程'
+}
+
+function sourceFormat(s: RuleSource): string {
+  const value = (s.input_format ?? '').trim()
+  if (value === '' || value.toLowerCase() === 'auto') return ''
+  return value
 }
 
 function updatedText(ts?: number): string {
@@ -462,7 +551,7 @@ onMounted(() => {
           <IconRefresh :size="15" :stroke-width="1.8" :class="{ 'rs-spin': updatingAll }" />
           {{ updatingAll ? '更新中…' : '全部更新' }}
         </button>
-        <button class="sf-btn sf-btn--primary" type="button" data-testid="source-add" @click="openAdd">
+        <button class="sf-btn sf-btn--primary" type="button" data-testid="source-add" :disabled="updating" @click="openAdd">
           <IconPlus :size="15" :stroke-width="2" />
           新增规则源
         </button>
@@ -535,7 +624,7 @@ onMounted(() => {
       <SfEmpty title="暂无规则源" desc="添加远程规则文件地址，或从机场页导入订阅自带规则。">
         <template #icon><IconDatabase :size="30" :stroke-width="1.4" /></template>
         <template #action>
-          <button class="sf-btn sf-btn--primary sf-btn--sm" type="button" @click="openAdd">
+          <button class="sf-btn sf-btn--primary sf-btn--sm" type="button" :disabled="updating" @click="openAdd">
             <IconPlus :size="14" :stroke-width="2" />
             新增规则源
           </button>
@@ -566,17 +655,24 @@ onMounted(() => {
             <td>
               <div>{{ originText(s) }}</div>
               <div v-if="s.outbound_node" class="sf-field__hint" style="margin: 0" data-testid="source-outbound">出网：{{ outboundLabel(s.outbound_node) }}</div>
+              <div v-if="sourceFormat(s) !== ''" class="sf-field__hint" style="margin: 0" data-testid="source-format">输入格式：{{ sourceFormat(s) }}</div>
             </td>
             <td class="sf-table__num" style="text-align: right">{{ s.rule_count ?? 0 }}</td>
             <td class="sf-table__num">{{ updatedText(s.updated_at) }}</td>
             <td>
               <span class="sf-table__actions">
-                <button class="sf-btn sf-btn--subtle sf-btn--sm" type="button" data-testid="source-outbound-btn" :disabled="updating || s.origin === 'airport'" :title="s.origin === 'airport' ? '机场规则源的出网跟随机场设置' : '设置该规则源的出网节点'" @click="openOutbound(s)">出网</button>
-                <button class="sf-btn sf-btn--subtle sf-btn--sm" type="button" data-testid="source-rename" :disabled="updating || s.origin === 'airport'" :title="s.origin === 'airport' ? '机场规则源名称跟随机场，请修改机场名称' : '重命名规则源'" @click="openRename(s)">改名</button>
+                <button
+                  class="sf-btn sf-btn--subtle sf-btn--sm"
+                  type="button"
+                  data-testid="source-edit"
+                  :disabled="updating || s.origin === 'airport'"
+                  :title="s.origin === 'airport' ? '机场规则源的名称、地址与格式跟随机场，请到机场页维护' : '编辑名称、订阅地址、输入格式与出网节点'"
+                  @click="openEdit(s)"
+                >编辑</button>
                 <button class="sf-btn sf-btn--subtle sf-btn--sm" type="button" data-testid="source-update" :disabled="updating" @click="updateOne(s.name)">{{ updatingOne === s.name ? '更新中…' : '更新' }}</button>
                 <button class="sf-btn sf-btn--subtle sf-btn--sm" type="button" data-testid="source-rollback" :disabled="updating || s.versions.length === 0" @click="doRollback(s.name)">回滚</button>
                 <button class="sf-btn sf-btn--subtle sf-btn--sm" type="button" data-testid="source-mrs" :disabled="updating || s.versions.length === 0" @click="openMrs(s.name)">生成 MRS</button>
-                <button class="sf-btn sf-btn--subtle sf-btn--sm" type="button" data-testid="source-remove" :disabled="sources.length <= 1 || (s.origin === 'airport' && !s.airport_missing)" style="color: var(--sf-danger)" @click="confirmRemove(s.name)">删除</button>
+                <button class="sf-btn sf-btn--subtle sf-btn--sm" type="button" data-testid="source-remove" :disabled="updating || sources.length <= 1 || (s.origin === 'airport' && !s.airport_missing)" style="color: var(--sf-danger)" @click="confirmRemove(s.name)">删除</button>
               </span>
             </td>
           </tr>
@@ -693,39 +789,67 @@ onMounted(() => {
         </span>
       </SfField>
       <template #foot>
-        <button class="sf-btn sf-btn--subtle" type="button" data-testid="add-cancel" @click="addDialog = false">取消</button>
-        <button class="sf-btn sf-btn--primary" type="button" data-testid="add-confirm" :disabled="addSaving" @click="confirmAdd">{{ addSaving ? '添加中…' : '添加' }}</button>
+        <button class="sf-btn sf-btn--subtle" type="button" data-testid="add-cancel" :disabled="addSaving" @click="addDialog = false">取消</button>
+        <button class="sf-btn sf-btn--primary" type="button" data-testid="add-confirm" :disabled="addSaving || updating" @click="confirmAdd">{{ addSaving ? '添加中…' : '添加' }}</button>
       </template>
     </SfDialog>
 
-    <!-- 出网节点 -->
-    <SfDialog :open="outboundDialog" label="OUTBOUND" :title="'设置出网节点 - ' + outboundName" @close="outboundDialog = false">
-      <SfField :hint="outboundHelp?.hint ?? ''" label="出网节点">
+    <!-- 编辑规则源 -->
+    <SfDialog
+      :open="editDialog"
+      label="EDIT SOURCE"
+      title="编辑规则源"
+      :dirty="editDirty && !editSaving"
+      close-confirm-text="当前有未保存的更改，关闭后将丢失这些修改。"
+      @close="closeEdit"
+    >
+      <SfField label="名称" hint="修改名称会同步迁移版本文件与方案绑定。" required>
+        <input
+          ref="editNameInput"
+          v-model="editName"
+          class="sf-input"
+          data-testid="edit-name"
+          aria-label="名称"
+          aria-required="true"
+          spellcheck="false"
+          :disabled="editSaving"
+        />
+      </SfField>
+      <SfField label="订阅地址" required>
+        <input
+          v-model="editUrl"
+          class="sf-input sf-input--mono"
+          data-testid="edit-url"
+          aria-label="订阅地址"
+          aria-required="true"
+          placeholder="https://example.com/rules.yaml"
+          spellcheck="false"
+          :disabled="editSaving"
+        />
+      </SfField>
+      <SfField label="输入格式" hint="可选 ini 或 clash；自动识别会按内容判断。">
         <span class="sf-select-wrap">
-          <select v-model="outboundValue" class="sf-select" data-testid="source-outbound-select">
-            <option v-for="opt in outboundItems" :key="opt.value" :value="opt.value">{{ opt.title }}</option>
+          <select v-model="editFormat" class="sf-select" data-testid="edit-format" aria-label="输入格式" :disabled="editSaving">
+            <option v-for="opt in editFormatOptions" :key="opt.value" :value="opt.value">{{ opt.title }}</option>
           </select>
         </span>
       </SfField>
-      <template #foot>
-        <button class="sf-btn sf-btn--subtle" type="button" data-testid="source-outbound-cancel" @click="outboundDialog = false">取消</button>
-        <button class="sf-btn sf-btn--primary" type="button" :disabled="outboundSaving" data-testid="source-outbound-confirm" @click="confirmOutbound">保存</button>
-      </template>
-    </SfDialog>
-
-    <!-- 重命名 -->
-    <SfDialog :open="renameDialog" label="RENAME" title="重命名规则源" @close="renameDialog = false">
-      <SfField hint="引用该规则源的方案会自动更新绑定" label="新名称">
-        <input v-model="renameValue" class="sf-input" data-testid="source-rename-input" spellcheck="false" />
+      <SfField :hint="outboundHelp?.hint ?? ''">
+        <template #label><span class="sf-field__label">出网节点 <SfInfoTip :text="outboundHelp?.hint ?? ''" /></span></template>
+        <span class="sf-select-wrap">
+          <select v-model="editOutbound" class="sf-select" data-testid="edit-outbound" aria-label="出网节点" :disabled="editSaving">
+            <option v-for="opt in editOutboundOptions" :key="opt.value" :value="opt.value">{{ opt.title }}</option>
+          </select>
+        </span>
       </SfField>
-      <div v-if="renameError !== ''" class="sf-field__error" data-testid="source-rename-error">{{ renameError }}</div>
-      <details v-if="renameErrorDetail !== ''" data-testid="source-rename-error-detail" class="rs-detail">
+      <div v-if="editError !== ''" class="sf-field__error" data-testid="edit-error" role="alert">{{ editError }}</div>
+      <details v-if="editErrorDetail !== ''" data-testid="edit-error-detail" class="rs-detail">
         <summary>查看错误详情</summary>
-        <pre>{{ renameErrorDetail }}</pre>
+        <pre>{{ editErrorDetail }}</pre>
       </details>
-      <template #foot>
-        <button class="sf-btn sf-btn--subtle" type="button" data-testid="source-rename-cancel" @click="renameDialog = false">取消</button>
-        <button class="sf-btn sf-btn--primary" type="button" :disabled="renameValue.trim() === '' || renameValue.trim() === renameName || renameSaving" data-testid="source-rename-confirm" @click="confirmRename">保存</button>
+      <template #foot="{ requestClose }">
+        <button class="sf-btn sf-btn--subtle" type="button" data-testid="edit-cancel" :disabled="editSaving" @click="requestClose">取消</button>
+        <button class="sf-btn sf-btn--primary" type="button" data-testid="edit-confirm" :disabled="!editCanSave" @click="confirmEdit">{{ editSaving ? '保存中…' : '保存' }}</button>
       </template>
     </SfDialog>
   </div>
