@@ -1,6 +1,7 @@
 package subforge
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -30,5 +31,19 @@ func TestWrapRuleSourceEditError(t *testing.T) {
 	plain := errors.New("参数错误")
 	if got := wrapRuleSourceEditError(plain); got != plain {
 		t.Fatalf("普通错误应原样返回: %v", got)
+	}
+}
+
+// TestLockRuleSourcesHonorsCanceledContext 覆盖等待写锁期间 ctx 取消的分支。
+func TestLockRuleSourcesHonorsCanceledContext(t *testing.T) {
+	m := newTestManager(t)
+	m.ruleSourcesMu.Lock()
+	defer m.ruleSourcesMu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := m.lockRuleSources(ctx)
+	if !errors.Is(err, ErrRuleSourcesBusy) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("ctx 取消应返回 busy 且保留 canceled，实际 %v", err)
 	}
 }
