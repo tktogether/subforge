@@ -32,7 +32,7 @@ func (e *RuleSourceNotFoundError) Error() string {
 }
 
 const (
-	ruleSourcesLockWaitTimeout  = 500 * time.Millisecond
+	ruleSourcesLockWaitTimeout  = 3 * time.Second
 	ruleSourcesLockPollInterval = 10 * time.Millisecond
 )
 

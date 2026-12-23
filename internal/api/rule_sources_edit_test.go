@@ -411,7 +411,7 @@ func TestAirportImportRuleSourceBusy503(t *testing.T) {
 	if !strings.Contains(rr.Body.String(), subforge.ErrRuleSourcesBusy.Error()) {
 		t.Fatalf("503 应保留 busy 原文: %s", rr.Body.String())
 	}
-	if elapsed >= 3*time.Second {
+	if elapsed >= 6*time.Second {
 		t.Fatalf("机场导入等待过久: %v", elapsed)
 	}
 	releaseFn()

@@ -964,7 +964,7 @@ func TestEditRuleSourceBusyOnSlowUpdate(t *testing.T) {
 		t.Fatal("慢上游请求未启动")
 	}
 
-	editCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	editCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	begin := time.Now()
 	_, err := m.EditRuleSource(editCtx, RuleSourceEdit{Name: "a", URL: "https://example.com/a2.yaml"})
@@ -972,7 +972,7 @@ func TestEditRuleSourceBusyOnSlowUpdate(t *testing.T) {
 	if !errors.Is(err, ErrRuleSourcesBusy) {
 		t.Fatalf("编辑应返回 ErrRuleSourcesBusy，实际 %v", err)
 	}
-	if elapsed >= time.Second {
+	if elapsed >= 5*time.Second {
 		t.Fatalf("编辑等待过久: %v", elapsed)
 	}
 
